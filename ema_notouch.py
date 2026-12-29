@@ -124,10 +124,10 @@ def check_5ema_signals(df):
         if prev_ts.date() != today_date:
             continue
 
-        # 1. બ્રેકઆઉટ પછીની કેન્ડલોમાં મૂળ No-Touch Low તૂટે તો સિગ્નલ રિમૂવ
+        # 1. બ્રેકઆઉટ પછીની કેન્ડલોમાં મૂળ No-Touch Low તૂટે તો તરત જ સિગ્નલ રિમૂવ
         remaining = []
         for sig in active_signals:
-            if i > sig["entry_idx"] and l < (sig["protected_low"] * 0.9985):
+            if i > sig["entry_idx"] and l < sig["protected_low"]:
                 continue
 
             if l <= e <= h:
@@ -135,6 +135,7 @@ def check_5ema_signals(df):
 
             remaining.append(sig)
         active_signals = remaining
+
 
         # જ્યારે કેન્ડલ 5 EMA ને ટચ કરે અથવા ઉપર જાય ત્યારે વેવ અનલોક થશે (જેથી દિવસમાં બીજી વાર બને તો તે પણ આવે)
         if prev_h >= prev_e:
