@@ -118,6 +118,7 @@ def check_5ema_signals(df):
 
         prev_h = df["high"].iloc[i - 1]
         prev_l = df["low"].iloc[i - 1]
+        prev_c = df["close"].iloc[i - 1]
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
 
@@ -136,15 +137,14 @@ def check_5ema_signals(df):
             remaining.append(sig)
         active_signals = remaining
 
-
-        # જ્યારે કેન્ડલ 5 EMA ને ટચ કરે અથવા ઉપર જાય ત્યારે વેવ અનલોક થશે (જેથી દિવસમાં બીજી વાર બને તો તે પણ આવે)
-        if prev_h >= prev_e:
+        # જ્યારે કેન્ડલનો Close 5 EMA ની ઉપર બંધ થાય ત્યારે જ વેવ અનલોક થશે
+        if prev_c > prev_e:
             wave_locked = False
             if prev_l > prev_e:
                 ll = None
                 ll_time = None
 
-        # 2. એકદમ કડક No-Touch શરત (prev_h < prev_e — વિક પણ 5 EMA ને ન અડે) અને વેવ લોક ન હોય ત્યારે
+        # 2. એકદમ કડક No-Touch શરત (prev_h < prev_e) અને વેવ લોક ન હોય ત્યારે
         if (prev_h < prev_e) and (not wave_locked):
             if ll is None or prev_l < ll:
                 ll = prev_l
@@ -166,6 +166,7 @@ def check_5ema_signals(df):
                 wave_locked = True
 
     return active_signals
+
 
 def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     stock_results = []
