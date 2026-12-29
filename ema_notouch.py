@@ -108,7 +108,7 @@ def check_5ema_signals(df):
 
     active_signals = []
 
-    for i in range(1, len(df)):
+    for i in range(2, len(df)):
         h = df["high"].iloc[i]
         l = df["low"].iloc[i]
         e = df["ema5"].iloc[i]
@@ -118,14 +118,16 @@ def check_5ema_signals(df):
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
 
+        prev2_h = df["high"].iloc[i - 2]
+        prev2_e = df["ema5"].iloc[i - 2]
+
         if prev_ts.date() != today_date:
             continue
 
-        # 1. બ્રેકઆઉટ પછીની 5 કેન્ડલની અંદર નવો Low (prev_l થી નીચે) બને તો રિમૂવ
+        # 1. બ્રેકઆઉટ પછી કોઈ પણ કેન્ડલમાં મૂળ Low તૂટે તો સિગ્નલ રિમૂવ
         remaining = []
         for sig in active_signals:
-            candles_passed = i - sig["entry_idx"]
-            if 1 <= candles_passed <= 5 and l < sig["protected_low"]:
+            if i > sig["entry_idx"] and l < sig["protected_low"]:
                 continue
 
             if l <= e <= h:
@@ -134,23 +136,24 @@ def check_5ema_signals(df):
             remaining.append(sig)
         active_signals = remaining
 
-        # 2. સરળ લોજિક: આગલી કેન્ડલ 5 EMA ની નીચે No-Touch હોય અને નવી કેન્ડલ તેનો High તોડે
+        # 2. No-Touch શરત (prev_h < prev_e) અને તરત આગલી કેન્ડલમાં ડુપ્લિકેટ ન બને (i - entry_idx > 2)
         if (prev_h < prev_e) and (h > prev_h):
+            # જો છેલ્લો સિગ્નલ 1-2 કેન્ડલ પહેલાં જ (09:20 -> 09:25) બન્યો હોય તો ડુપ્લિકેટ ન લેવો
+            if active_signals and (i - active_signals[-1]["entry_idx"]) <= 2:
+                continue
+
             sig_time = prev_ts.strftime("%d-%b %H:%M")
-            # જો તે જ સમય અથવા તે જ Low નો સિગ્નલ પહેલેથી એક્ટિવ ન હોય તો ઉમેરવો
-            if not any(s["signal_time"] == sig_time for s in active_signals):
-                touched_now = (l <= e <= h)
-                active_signals.append({
-                    "signal_time": sig_time,
-                    "breakout_level": round(prev_h, 2),
-                    "protected_low": prev_l,
-                    "entry_idx": i,
-                    "ema5": round(e, 2),
-                    "ever_touched": touched_now
-                })
+            touched_now = (l <= e <= h)
+            active_signals.append({
+                "signal_time": sig_time,
+                "breakout_level": round(prev_h, 2),
+                "protected_low": prev_l,
+                "entry_idx": i,
+                "ema5": round(e, 2),
+                "ever_touched": touched_now
+            })
 
     return active_signals
-
 def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     stock_results = []
     try:
