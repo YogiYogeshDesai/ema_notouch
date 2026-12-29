@@ -109,27 +109,43 @@ def check_5ema_signal(df):
     touch_idx = None
     touch_low = None
 
+    ll = None
+    ll_time = None
+
     for i in range(1, len(df)):
         h = df["high"].iloc[i]
         l = df["low"].iloc[i]
         e = df["ema5"].iloc[i]
+        ts = df["timestamp"].iloc[i]
 
         prev_h = df["high"].iloc[i - 1]
+        prev_l = df["low"].iloc[i - 1]
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
 
-        # 1. આગલી કેન્ડલ 5 EMA ની નીચે No-Touch હોય અને વર્તમાન કેન્ડલ તેનો High તોડે
-        if (prev_h < prev_e) and (h > prev_h):
-            touched_now = (l <= e <= h)
-            active_signal = {
-                "signal_time": prev_ts.strftime("%d-%b %H:%M"),
-                "breakout_level": round(prev_h, 2),
-                "ema5": round(e, 2),
-                "ever_touched": touched_now
-            }
-            touch_idx = i if touched_now else None
-            touch_low = l if touched_now else None
-            continue
+        # આગલી કેન્ડલ 5 EMA ની નીચે No-Touch હોય તો સૌથી નીચા Low (ll) નો સમય સાચવવો
+        if prev_h < prev_e:
+            if ll is None or prev_l < ll:
+                ll = prev_l
+                ll_time = prev_ts.strftime("%d-%b %H:%M")
+
+            # 1. એન્ટ્રી શરત: નવી 5m કેન્ડલ આગલી કેન્ડલનો High તોડે
+            if h > prev_h:
+                touched_now = (l <= e <= h)
+                active_signal = {
+                    "signal_time": ll_time,
+                    "breakout_level": round(prev_h, 2),
+                    "ema5": round(e, 2),
+                    "ever_touched": touched_now
+                }
+                touch_idx = i if touched_now else None
+                touch_low = l if touched_now else None
+                ll = None
+                ll_time = None
+                continue
+        else:
+            ll = None
+            ll_time = None
 
         # 2. 5 EMA ટચ થયા પછી 3 કેન્ડલમાં Low તૂટે તો રિમૂવ
         if active_signal is not None:
@@ -149,6 +165,7 @@ def check_5ema_signal(df):
                     touch_low = None
 
     return active_signal
+
 
 
 
