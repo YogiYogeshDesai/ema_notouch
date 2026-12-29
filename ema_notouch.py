@@ -104,6 +104,7 @@ def fetch_5m_candles(instrument_key, access_token):
 def check_5ema_signals(df):
     df = df.copy()
     df["ema5"] = df["close"].ewm(span=5, adjust=False).mean()
+    today_date = datetime.now(IST).date()
 
     active_signals = []
     ll = None
@@ -119,7 +120,11 @@ def check_5ema_signals(df):
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
 
-        # 1. મૂળ No-Touch Low થી 0.05% નીચે જાય તો જ રિમૂવ (Double-bottom wick થી ખોટું રિમૂવ ન થાય)
+        # ફક્ત આજના દિવસની કેન્ડલ્સ પર જ સિગ્નલ ચેક કરવા (EMA 5 પાછલા દિવસો પરથી ચોક્કસ ગણાશે)
+        if prev_ts.date() != today_date:
+            continue
+
+        # 1. મૂળ No-Touch Low થી નીચે જાય તો રિમૂવ
         remaining = []
         for sig in active_signals:
             if l < (sig["protected_low"] * 0.9995):
@@ -131,7 +136,7 @@ def check_5ema_signals(df):
             remaining.append(sig)
         active_signals = remaining
 
-        # 2. એકદમ કડક No-Touch શરત (prev_h < prev_e) — ટચ થયેલી કેન્ડલ બિલકુલ નહીં આવે
+        # 2. એકદમ કડક No-Touch શરત (prev_h < prev_e)
         if prev_h < prev_e:
             if ll is None or prev_l < ll:
                 ll = prev_l
