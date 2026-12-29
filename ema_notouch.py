@@ -107,9 +107,6 @@ def check_5ema_signals(df):
     today_date = datetime.now(IST).date()
 
     active_signals = []
-    ll = None
-    ll_time = None
-    wave_locked = False
 
     for i in range(1, len(df)):
         h = df["high"].iloc[i]
@@ -118,17 +115,17 @@ def check_5ema_signals(df):
 
         prev_h = df["high"].iloc[i - 1]
         prev_l = df["low"].iloc[i - 1]
-        prev_c = df["close"].iloc[i - 1]
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
 
         if prev_ts.date() != today_date:
             continue
 
-        # 1. બ્રેકઆઉટ પછીની કેન્ડલોમાં મૂળ No-Touch Low તૂટે તો તરત જ સિગ્નલ રિમૂવ
+        # 1. બ્રેકઆઉટ પછીની 5 કેન્ડલની અંદર નવો Low (prev_l થી નીચે) બને તો રિમૂવ
         remaining = []
         for sig in active_signals:
-            if i > sig["entry_idx"] and l < sig["protected_low"]:
+            candles_passed = i - sig["entry_idx"]
+            if 1 <= candles_passed <= 5 and l < sig["protected_low"]:
                 continue
 
             if l <= e <= h:
@@ -137,36 +134,22 @@ def check_5ema_signals(df):
             remaining.append(sig)
         active_signals = remaining
 
-        # જ્યારે કેન્ડલનો Close 5 EMA ની ઉપર બંધ થાય ત્યારે જ વેવ અનલોક થશે
-        if prev_c > prev_e:
-            wave_locked = False
-            if prev_l > prev_e:
-                ll = None
-                ll_time = None
-
-        # 2. એકદમ કડક No-Touch શરત (prev_h < prev_e) અને વેવ લોક ન હોય ત્યારે
-        if (prev_h < prev_e) and (not wave_locked):
-            if ll is None or prev_l < ll:
-                ll = prev_l
-                ll_time = prev_ts.strftime("%d-%b %H:%M")
-
-            if h > prev_h:
-                if not any(s["signal_time"] == ll_time for s in active_signals):
-                    touched_now = (l <= e <= h)
-                    active_signals.append({
-                        "signal_time": ll_time,
-                        "breakout_level": round(prev_h, 2),
-                        "protected_low": ll,
-                        "entry_idx": i,
-                        "ema5": round(e, 2),
-                        "ever_touched": touched_now
-                    })
-                ll = None
-                ll_time = None
-                wave_locked = True
+        # 2. સરળ લોજિક: આગલી કેન્ડલ 5 EMA ની નીચે No-Touch હોય અને નવી કેન્ડલ તેનો High તોડે
+        if (prev_h < prev_e) and (h > prev_h):
+            sig_time = prev_ts.strftime("%d-%b %H:%M")
+            # જો તે જ સમય અથવા તે જ Low નો સિગ્નલ પહેલેથી એક્ટિવ ન હોય તો ઉમેરવો
+            if not any(s["signal_time"] == sig_time for s in active_signals):
+                touched_now = (l <= e <= h)
+                active_signals.append({
+                    "signal_time": sig_time,
+                    "breakout_level": round(prev_h, 2),
+                    "protected_low": prev_l,
+                    "entry_idx": i,
+                    "ema5": round(e, 2),
+                    "ever_touched": touched_now
+                })
 
     return active_signals
-
 
 def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     stock_results = []
