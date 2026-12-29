@@ -44,7 +44,8 @@ def filter_stocks_price_vol(symbols, inst_map, access_token):
         "Authorization": f"Bearer {access_token}"
     }
     quote_url = "".join(["https://", "api", ".upstox.com", "/v2/market-quote/quotes"])
-    valid_keys = [inst_map[s] for s in symbols if s in inst_map]
+    unique_symbols = list(dict.fromkeys(symbols))
+    valid_keys = [inst_map[s] for s in unique_symbols if s in inst_map]
     filtered_stocks = {}
     rev_map = {v: k for k, v in inst_map.items()}
 
@@ -105,12 +106,9 @@ def fetch_5m_candles(instrument_key, access_token):
 def check_5ema_signals(df):
     df = df.copy()
     df["ema5"] = df["close"].ewm(span=5, adjust=False).mean()
-    
-    # જો આજનો ડેટા API માં ઉપલબ્ધ ન હોય તો ડેટામાં રહેલા છેલ્લા ટ્રેડિંગ દિવસની તારીખ લો
     latest_available_date = df["timestamp"].iloc[-1].date()
 
     active_signals = []
-    alert_candle = None
 
     for i in range(1, len(df)):
         h = df["high"].iloc[i]
@@ -125,37 +123,35 @@ def check_5ema_signals(df):
         if prev_ts.date() != latest_available_date:
             continue
 
+        # 1. બ્રેકઆઉટ પછીની આગલી 5 કેન્ડલમાં જો Low તૂટે તો તે સિગ્નલ દૂર કરો
         remaining = []
         for sig in active_signals:
-            if i > sig["entry_idx"] and l < sig["protected_low"]:
+            candles_passed = i - sig["entry_idx"]
+            if 1 <= candles_passed <= 5 and l < sig["protected_low"]:
                 continue
             if l <= e <= h:
                 sig["ever_touched"] = True
             remaining.append(sig)
         active_signals = remaining
 
-        if prev_h < prev_e:
-            if alert_candle is None or prev_l < alert_candle["low"]:
-                alert_candle = {
-                    "high": prev_h,
-                    "low": prev_l,
-                    "time": prev_ts.strftime("%d-%b %H:%M")
-                }
-
-        if alert_candle is not None and h > alert_candle["high"]:
-            if not any(s["signal_time"] == alert_candle["time"] for s in active_signals):
+        # 2. આગલી કેન્ડલ 5 EMA ની નીચે હોય (No-Touch) અને નવી કેન્ડલ તેનો High તોડે
+        if (prev_h < prev_e) and (h > prev_h):
+            sig_time = prev_ts.strftime("%d-%b %H:%M")
+            if not any(s["signal_time"] == sig_time for s in active_signals):
                 touched_now = (l <= e <= h)
                 active_signals.append({
-                    "signal_time": alert_candle["time"],
-                    "breakout_level": round(alert_candle["high"], 2),
-                    "protected_low": alert_candle["low"],
+                    "signal_time": sig_time,
+                    "breakout_level": round(prev_h, 2),
+                    "protected_low": prev_l,
                     "entry_idx": i,
                     "ema5": round(e, 2),
                     "ever_touched": touched_now
                 })
-            alert_candle = None
 
-    return active_signals
+    # દરેક શેર માટે ફક્ત સૌથી લેટેસ્ટ (છેલ્લો) એક્ટિવ સિગ્નલ જ એક વાર બતાવવા માટે
+    if active_signals:
+        return [active_signals[-1]]
+    return []
 
 def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     stock_results = []
