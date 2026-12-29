@@ -2,7 +2,6 @@ import os
 import io
 import gzip
 import json
-import time
 import requests
 import pandas as pd
 import gspread
@@ -92,6 +91,7 @@ def fetch_5m_candles(instrument_key, access_token):
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").set_index("timestamp")
 
+    # TradingView મુજબ 09:15, 09:20, 09:25 કેન્ડલ બનાવવા માટે offset="15min"
     df_5m = df.resample("5min", offset="15min").agg({
         "open": "first",
         "high": "max",
@@ -104,32 +104,26 @@ def fetch_5m_candles(instrument_key, access_token):
 
 def check_5ema_signals(df):
     df = df.copy()
-    # ચાર્ટની વાદળી લાઈન (5 EMA Close)
+    # બ્લુ લાઈન (5 EMA Close)
     df["ema5"] = df["close"].ewm(span=5, adjust=False).mean()
     latest_available_date = df["timestamp"].iloc[-1].date()
 
     active_signals = []
-    in_wave = False
-    wave_high = None
-    wave_low = None
-    wave_time = None
 
     for i in range(1, len(df)):
         h = df["high"].iloc[i]
         l = df["low"].iloc[i]
-        c = df["close"].iloc[i]
         e = df["ema5"].iloc[i]
 
         prev_h = df["high"].iloc[i - 1]
         prev_l = df["low"].iloc[i - 1]
-        prev_c = df["close"].iloc[i - 1]
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
 
         if prev_ts.date() != latest_available_date:
             continue
 
-        # 1. જો એક્ટિવ બોક્સનો Low (લીલી લાઈન) તૂટે તો તે સિગ્નલ દૂર કરો
+        # 1. બ્રેકઆઉટ પછી જો તે કેન્ડલનો Low (લીલી લાઈન) તૂટે તો સિગ્નલ રિમૂવ કરો
         remaining = []
         for sig in active_signals:
             if i > sig["entry_idx"] and l < sig["protected_low"]:
@@ -139,47 +133,22 @@ def check_5ema_signals(df):
             remaining.append(sig)
         active_signals = remaining
 
-        # 2. જ્યારે કેન્ડલ 5 EMA ની ઉપર ક્લોઝ થાય ત્યારે જૂની વેવ પૂરી થાય
-        if prev_c > prev_e:
-            in_wave = False
-            wave_high = None
-            wave_low = None
-            wave_time = None
-
-        # 3. No-Touch કેન્ડલ (જ્યારે કેન્ડલ 5 EMA ની નીચે હોય - સહેજ ટચ માટે 0.15% છૂટ)
-        is_notouch = (prev_h <= prev_e * 1.0015) and (prev_c < prev_e)
-
-        if is_notouch:
-            if not in_wave:
-                # નવું બોક્સ શરૂ થાય (ચાર્ટ મુજબ જાંબલી અને લીલી લાઈન)
-                in_wave = True
-                wave_high = prev_h
-                wave_low = prev_l
-                wave_time = prev_ts.strftime("%d-%b %H:%M")
-            else:
-                # એ જ વેવમાં નીચે નવો Low બને તો લીલી લાઈન નીચે ખસે, પણ જાંબલી લાઈન (High) અને સમય સ્થિર રહે
-                if prev_l < wave_low:
-                    wave_low = prev_l
-
-        # 4. જાંબલી લાઈન (wave_high) તૂટે ત્યારે બ્રેકઆઉટ સિગ્નલ નોંધો
-        if in_wave and wave_high is not None and h > wave_high:
-            if not any(s["signal_time"] == wave_time for s in active_signals):
+        # 2. એકદમ કડક No-Touch: આગલી કેન્ડલનો High બ્લુ લાઈન (5 EMA) ની નીચે હોય (prev_h < prev_e)
+        # અને ચાલુ કેન્ડલ તેનો High તોડે (h > prev_h)
+        if (prev_h < prev_e) and (h > prev_h):
+            sig_time = prev_ts.strftime("%d-%b %H:%M")
+            if not any(s["signal_time"] == sig_time for s in active_signals):
                 touched_now = (l <= e <= h)
                 active_signals.append({
-                    "signal_time": wave_time,
-                    "breakout_level": round(wave_high, 2),
-                    "protected_low": wave_low,
+                    "signal_time": sig_time,
+                    "breakout_level": round(prev_h, 2),
+                    "protected_low": prev_l,
                     "entry_idx": i,
                     "ema5": round(e, 2),
                     "ever_touched": touched_now
                 })
-            # આ વેવનો બ્રેકઆઉટ થઈ ગયો, હવે ફરી 5 EMA ઉપર ક્લોઝ થઈ નીચે આવે ત્યારે જ નવું બોક્સ બનશે
-            in_wave = False
-            wave_high = None
-            wave_low = None
 
     return active_signals
-
 
 def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     stock_results = []
