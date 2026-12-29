@@ -109,6 +109,7 @@ def check_5ema_signals(df):
     active_signals = []
     ll = None
     ll_time = None
+    wave_locked = False  # એક વેવમાં ફક્ત પહેલો સિગ્નલ (09:20 / 14:30) લેવા માટે
 
     for i in range(1, len(df)):
         h = df["high"].iloc[i]
@@ -120,11 +121,10 @@ def check_5ema_signals(df):
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
 
-        # ફક્ત આજના દિવસની કેન્ડલ્સ પર જ સિગ્નલ ચેક કરવા (EMA 5 પાછલા દિવસો પરથી ચોક્કસ ગણાશે)
         if prev_ts.date() != today_date:
             continue
 
-        # 1. મૂળ No-Touch Low થી નીચે જાય તો રિમૂવ
+        # 1. મૂળ No-Touch Low થી નીચે જાય તો સિગ્નલ રિમૂવ
         remaining = []
         for sig in active_signals:
             if l < (sig["protected_low"] * 0.9995):
@@ -136,8 +136,15 @@ def check_5ema_signals(df):
             remaining.append(sig)
         active_signals = remaining
 
-        # 2. એકદમ કડક No-Touch શરત (prev_h < prev_e)
-        if prev_h < prev_e:
+        # જ્યારે કેન્ડલ 5 EMA ને ટચ કરે અથવા ઉપર જાય ત્યારે વેવ અનલોક થશે (જેથી બપોરે 14:30 નો નવો સિગ્નલ પકડાય)
+        if prev_h >= prev_e:
+            wave_locked = False
+            if prev_l > prev_e:
+                ll = None
+                ll_time = None
+
+        # 2. એકદમ કડક No-Touch શરત (prev_h < prev_e) અને વેવ લોક ન હોય ત્યારે જ એન્ટ્રી
+        if (prev_h < prev_e) and (not wave_locked):
             if ll is None or prev_l < ll:
                 ll = prev_l
                 ll_time = prev_ts.strftime("%d-%b %H:%M")
@@ -154,11 +161,10 @@ def check_5ema_signals(df):
                     })
                 ll = None
                 ll_time = None
-        elif prev_l > prev_e:
-            ll = None
-            ll_time = None
+                wave_locked = True  # આ જ વેવની આગલી કેન્ડલ (09:25 / 14:35) ડુપ્લિકેટ ન બને
 
     return active_signals
+
 
 def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     stock_results = []
