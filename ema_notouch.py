@@ -119,10 +119,10 @@ def check_5ema_signals(df):
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
 
-        # 1. જ્યાં સુધી મૂળ No-Touch Low (દા.ત. 1495.10) ન તૂટે ત્યાં સુધી સિગ્નલ એક્ટિવ રહેશે
+        # 1. મૂળ No-Touch Low થી 0.05% નીચે જાય તો જ રિમૂવ (Double-bottom wick થી ખોટું રિમૂવ ન થાય)
         remaining = []
         for sig in active_signals:
-            if l < sig["protected_low"]:
+            if l < (sig["protected_low"] * 0.9995):
                 continue
 
             if l <= e <= h:
@@ -131,8 +131,8 @@ def check_5ema_signals(df):
             remaining.append(sig)
         active_signals = remaining
 
-        # 2. નવો No-Touch 5m બ્રેકઆઉટ બને તો લિસ્ટમાં ઉમેરવો (જૂનો લોક રહેશે)
-        if prev_h <= (prev_e * 1.0005):
+        # 2. એકદમ કડક No-Touch શરત (prev_h < prev_e) — ટચ થયેલી કેન્ડલ બિલકુલ નહીં આવે
+        if prev_h < prev_e:
             if ll is None or prev_l < ll:
                 ll = prev_l
                 ll_time = prev_ts.strftime("%d-%b %H:%M")
