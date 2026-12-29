@@ -91,7 +91,6 @@ def fetch_5m_candles(instrument_key, access_token):
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").set_index("timestamp")
 
-    # TradingView મુજબ 09:15 થી 5-મિનિટની કેન્ડલ બનાવવા માટે origin="start" અથવા offset="15min"
     df_5m = df.resample("5min", origin="start").agg({
         "open": "first",
         "high": "max",
@@ -104,7 +103,6 @@ def fetch_5m_candles(instrument_key, access_token):
 
 def check_5ema_signals(df):
     df = df.copy()
-    # ચાર્ટમાં દેખાતી લાલ લાઈન (5 EMA)
     df["ema5"] = df["close"].ewm(span=5, adjust=False).mean()
     today_date = datetime.now(IST).date()
 
@@ -124,7 +122,6 @@ def check_5ema_signals(df):
         if prev_ts.date() != today_date:
             continue
 
-        # 1. જો કોઈ એક્ટિવ સિગ્નલનો Low (લીલી લાઈન) તૂટે તો તે સિગ્નલ રિમૂવ કરો
         remaining = []
         for sig in active_signals:
             if i > sig["entry_idx"] and l < sig["protected_low"]:
@@ -134,9 +131,7 @@ def check_5ema_signals(df):
             remaining.append(sig)
         active_signals = remaining
 
-        # 2. ચાર્ટ મુજબ: જ્યારે પણ કેન્ડલ 5 EMA ને અડક્યા વગર નીચે બને (prev_h < prev_e)
         if prev_h < prev_e:
-            # જો નવી નીચી કેન્ડલ બને તો એલર્ટ લેવલ અપડેટ કરો
             if alert_candle is None or prev_l < alert_candle["low"]:
                 alert_candle = {
                     "high": prev_h,
@@ -144,7 +139,6 @@ def check_5ema_signals(df):
                     "time": prev_ts.strftime("%d-%b %H:%M")
                 }
 
-        # 3. જો એલર્ટ કેન્ડલનો High (જાંબલી લાઈન) તૂટે તો નવું બ્રેકઆઉટ સિગ્નલ ઉમેરો
         if alert_candle is not None and h > alert_candle["high"]:
             if not any(s["signal_time"] == alert_candle["time"] for s in active_signals):
                 touched_now = (l <= e <= h)
@@ -156,42 +150,9 @@ def check_5ema_signals(df):
                     "ema5": round(e, 2),
                     "ever_touched": touched_now
                 })
-            # બ્રેકઆઉટ થયા પછી આ એલર્ટ કેન્ડલ રીસેટ કરો જેથી ફરી નવો No-Touch બને ત્યારે જ નવી લાઈન બને
             alert_candle = None
 
     return active_signals
-
-
-        # જ્યારે કેન્ડલનો Close 5 EMA ની ઉપર બંધ થાય ત્યારે જ વેવ અનલોક થશે
-        if prev_c > prev_e:
-            wave_locked = False
-            if prev_l > prev_e:
-                ll = None
-                ll_time = None
-
-        # 2. એકદમ કડક No-Touch શરત (prev_h < prev_e) અને વેવ લોક ન હોય ત્યારે
-        if (prev_h < prev_e) and (not wave_locked):
-            if ll is None or prev_l < ll:
-                ll = prev_l
-                ll_time = prev_ts.strftime("%d-%b %H:%M")
-
-            if h > prev_h:
-                if not any(s["signal_time"] == ll_time for s in active_signals):
-                    touched_now = (l <= e <= h)
-                    active_signals.append({
-                        "signal_time": ll_time,
-                        "breakout_level": round(prev_h, 2),
-                        "protected_low": ll,
-                        "entry_idx": i,
-                        "ema5": round(e, 2),
-                        "ever_touched": touched_now
-                    })
-                ll = None
-                ll_time = None
-                wave_locked = True
-
-    return active_signals
-
 
 def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     stock_results = []
