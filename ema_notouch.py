@@ -159,6 +159,9 @@ def run_scanner():
     master_ws = sheet.worksheet(MASTER_TAB)
     symbols = [s.strip() for s in master_ws.col_values(1)[1:] if s.strip()]
     inst_map = get_upstox_instruments()
+    symbols = filter_stocks_above_1000(symbols, inst_map, access_token)
+    print(f"Total stocks above Rs. 1000: {len(symbols)}")
+
 
     try:
         out_ws = sheet.worksheet(OUTPUT_TAB)
@@ -178,7 +181,29 @@ def run_scanner():
         inst_key = inst_map.get(sym)
         if not inst_key:
             continue
+def filter_stocks_above_1000(symbols, inst_map, access_token):
+    headers = {
+        "Accept": "application/json",
+        "Authorization": f"Bearer {access_token}"
+    }
+    quote_url = "".join(["https://", "api", ".upstox.com", "/v2/market-quote/ltp"])
+    valid_keys = [inst_map[s] for s in symbols if s in inst_map]
+    above_1000_symbols = []
+    rev_map = {v: k for k, v in inst_map.items()}
 
+    # 500-500 ના ગ્રુપમાં એકસાથે LTP ચેક કરવો (ખૂબ જ ફાસ્ટ)
+    for i in range(0, len(valid_keys), 500):
+        batch = valid_keys[i:i+500]
+        params = {"instrument_key": ",".join(batch)}
+        res = requests.get(quote_url, headers=headers, params=params, timeout=20)
+        if res.status_code == 200:
+            data = res.json().get("data", {})
+            for _, info in data.items():
+                ltp = info.get("last_price", 0)
+                token_key = info.get("instrument_token")
+                if ltp and ltp > 1000 and token_key in rev_map:
+                    above_1000_symbols.append(rev_map[token_key])
+    return above_1000_symbols
         try:
             df = fetch_5m_candles(inst_key, access_token)
             if df.empty or len(df) < 50:
