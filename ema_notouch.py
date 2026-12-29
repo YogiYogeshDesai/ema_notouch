@@ -1,0 +1,203 @@
+import os
+import io
+import gzip
+import json
+import time
+import requests
+import pandas as pd
+import gspread
+from oauth2client.service_account import ServiceAccountCredentials
+from datetime import datetime, timedelta
+import pytz
+
+# ================= CONFIGURATION =================
+IST = pytz.timezone('Asia/Kolkata')
+SHEET_NAME = "Yogi_3000_Screener"
+MASTER_TAB = "Master_Data"
+OUTPUT_TAB = "EMA_NoTouch_Data"
+OFFSET_FACTOR = 0.0008  # Pine Script મુજબ 0.08% Purple Offset
+
+def connect_google_sheet():
+    creds_json = json.loads(os.environ["GCP_CREDENTIALS"])
+    scope = [
+        "https://google.com",
+        "https://googleapis.com"
+    ]
+    creds = ServiceAccountCredentials.from_json_keyfile_dict(creds_json, scope)
+    client = gspread.authorize(creds)
+    return client.open(SHEET_NAME)
+
+def get_upstox_instruments():
+    url = "https://upstox.com"
+    res = requests.get(url, timeout=30)
+    with gzip.GzipFile(fileobj=io.BytesIO(res.content)) as f:
+        data = json.loads(f.read().decode('utf-8'))
+    
+    inst_map = {}
+    for item in data:
+        if item.get("segment") == "NSE_EQ" and item.get("instrument_type") == "EQ":
+            inst_map[item.get("trading_symbol")] = item.get("instrument_key")
+    return inst_map
+def fetch_5m_candles(instrument_key, access_token):
+    headers = {
+        "Accept": "application/json",
+        "Authorization": f"Bearer {access_token}"
+    }
+    today = datetime.now(IST).strftime("%Y-%m-%d")
+    from_date = (datetime.now(IST) - timedelta(days=5)).strftime("%Y-%m-%d")
+    encoded_key = requests.utils.quote(instrument_key, safe='')
+
+    # 1. છેલ્લા 5 દિવસનો 5m હિસ્ટોરિકલ ડેટા (EMA 50 બરાબર ગણવા માટે)
+    hist_url = f"https://upstox.com{encoded_key}/5minute/{today}/{from_date}"
+    r_hist = requests.get(hist_url, headers=headers, timeout=15)
+    candles = []
+    if r_hist.status_code == 200:
+        candles.extend(r_hist.json().get("data", {}).get("candles", []))
+
+    # 2. આજનો લાઈવ ઇન્ટ્રાડે 5m ડેટા
+    intra_url = f"https://upstox.com{encoded_key}/5minute"
+    r_intra = requests.get(intra_url, headers=headers, timeout=15)
+    if r_intra.status_code == 200:
+        candles.extend(r_intra.json().get("data", {}).get("candles", []))
+
+    if not candles:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(candles, columns=["timestamp", "open", "high", "low", "close", "volume", "oi"])
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
+    return df
+
+def calc_ema_notouch(df, length):
+    ema_series = df["close"].ewm(span=length, adjust=False).mean()
+    
+    hh = None
+    red_price = None
+    ll = None
+    green_price = None
+
+    for i in range(len(df)):
+        h = df["high"].iloc[i]
+        l = df["low"].iloc[i]
+        e = ema_series.iloc[i]
+
+        no_touch = not (l <= e and h >= e)
+        above = l > e
+        below = h < e
+
+        # ---------- RED LINE (Resistance) ----------
+        if above and no_touch:
+            if hh is None or h > hh:
+                hh = h
+        elif hh is not None:
+            red_price = hh
+            hh = None
+
+        if red_price is not None and h > red_price:
+            red_price = None
+
+        # ---------- GREEN LINE (Support) ----------
+        if below and no_touch:
+            if ll is None or l < ll:
+                ll = l
+        elif ll is not None:
+            green_price = ll
+            ll = None
+
+        if green_price is not None and l < green_price:
+            green_price = None
+
+    ltp = df["close"].iloc[-1]
+    red_purple = round(red_price + (ltp * OFFSET_FACTOR), 2) if red_price else ""
+    green_purple = round(green_price - (ltp * OFFSET_FACTOR), 2) if green_price else ""
+
+    # ફિલ્ટર કરવા માટેનું સ્ટેટસ (Near Red / Near Green)
+    status = ""
+    if red_price and abs(ltp - red_price) / ltp <= 0.003:
+        status = "NEAR_RED"
+    elif green_price and abs(ltp - green_price) / ltp <= 0.003:
+        status = "NEAR_GREEN"
+    elif red_price and green_price:
+        status = "ACTIVE_BOTH"
+    elif red_price:
+        status = "RED_ACTIVE"
+    elif green_price:
+        status = "GREEN_ACTIVE"
+
+    return {
+        "red": round(red_price, 2) if red_price else "",
+        "red_purple": red_purple,
+        "green": round(green_price, 2) if green_price else "",
+        "green_purple": green_purple,
+        "status": status
+    }
+def run_scanner():
+    now_ist = datetime.now(IST)
+    force_run = os.environ.get("FORCE_RUN", "false").lower() == "true"
+
+    # માર્કેટ ટાઈમ ચેક (9:15 AM થી 3:35 PM IST)
+    market_open = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+    market_close = now_ist.replace(hour=15, minute=35, second=0, microsecond=0)
+
+    if not force_run and not (market_open <= now_ist <= market_close):
+        print("Market is closed and FORCE_RUN is false. Exiting.")
+        return
+
+    sheet = connect_google_sheet()
+    master_ws = sheet.worksheet(MASTER_TAB)
+    
+    # Master_Data માંથી Upstox Token (B1) અને સ્ટોક લિસ્ટ (Column A, Row 2 થી) લેવી
+    access_token = master_ws.acell("B1").value
+    if not access_token:
+        print("Upstox Access Token not found in Master_Data B1.")
+        return
+
+    symbols = [s.strip() for s in master_ws.col_values(1)[1:] if s.strip()]
+    inst_map = get_upstox_instruments()
+
+    # Output ટેબ તૈયાર કરવી
+    try:
+        out_ws = sheet.worksheet(OUTPUT_TAB)
+    except gspread.WorksheetNotFound:
+        out_ws = sheet.add_worksheet(title=OUTPUT_TAB, rows=len(symbols) + 50, cols=20)
+
+    headers = [
+        "Symbol", "Time", "LTP",
+        "EMA5_Status", "EMA5_Red", "EMA5_Red_Purple", "EMA5_Green", "EMA5_Green_Purple",
+        "EMA20_Status", "EMA20_Red", "EMA20_Red_Purple", "EMA20_Green", "EMA20_Green_Purple",
+        "EMA50_Status", "EMA50_Red", "EMA50_Red_Purple", "EMA50_Green", "EMA50_Green_Purple"
+    ]
+    rows = [headers]
+    scan_time = now_ist.strftime("%H:%M:%S")
+
+    for sym in symbols:
+        inst_key = inst_map.get(sym)
+        if not inst_key:
+            continue
+
+        try:
+            df = fetch_5m_candles(inst_key, access_token)
+            if df.empty or len(df) < 50:
+                continue
+
+            ltp = round(df["close"].iloc[-1], 2)
+            res5 = calc_ema_notouch(df, 5)
+            res20 = calc_ema_notouch(df, 20)
+            res50 = calc_ema_notouch(df, 50)
+
+            rows.append([
+                sym, scan_time, ltp,
+                res5["status"], res5["red"], res5["red_purple"], res5["green"], res5["green_purple"],
+                res20["status"], res20["red"], res20["red_purple"], res20["green"], res20["green_purple"],
+                res50["status"], res50["red"], res50["red_purple"], res50["green"], res50["green_purple"]
+            ])
+            time.sleep(0.05)  # API Rate limit માટે નાનો વિરામ
+        except Exception as e:
+            print(f"Error on {sym}: {e}")
+
+    out_ws.clear()
+    out_ws.update(rows, "A1")
+    print(f"Updated {len(rows) - 1} stocks in {OUTPUT_TAB} at {scan_time}")
+
+if __name__ == "__main__":
+    run_scanner()
