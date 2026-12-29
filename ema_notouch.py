@@ -113,13 +113,12 @@ def check_5ema_signals(df):
         l = df["low"].iloc[i]
         e = df["ema5"].iloc[i]
 
+        prev_o = df["open"].iloc[i - 1]
         prev_h = df["high"].iloc[i - 1]
         prev_l = df["low"].iloc[i - 1]
+        prev_c = df["close"].iloc[i - 1]
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
-
-        prev2_h = df["high"].iloc[i - 2]
-        prev2_e = df["ema5"].iloc[i - 2]
 
         if prev_ts.date() != today_date:
             continue
@@ -136,6 +135,26 @@ def check_5ema_signals(df):
             remaining.append(sig)
         active_signals = remaining
 
+        # 2. કેન્ડલની બોડી 5 EMA ની નીચે હોય (વિક 0.05% સુધી અડે તો ચાલે — જેથી 10:55 પકડાય) અને High તૂટે
+        body_below = (max(prev_o, prev_c) < prev_e) and (prev_h <= prev_e * 1.0005)
+        if body_below and (h > prev_h):
+            # તરત આગલી 1-2 કેન્ડલમાં ડુપ્લિકેટ (09:20 -> 09:25) ન બને
+            if active_signals and (i - active_signals[-1]["entry_idx"]) <= 2:
+                continue
+
+            sig_time = prev_ts.strftime("%d-%b %H:%M")
+            touched_now = (l <= e <= h)
+            active_signals.append({
+                "signal_time": sig_time,
+                "breakout_level": round(prev_h, 2),
+                "protected_low": prev_l,
+                "entry_idx": i,
+                "ema5": round(e, 2),
+                "ever_touched": touched_now
+            })
+
+    return active_signals
+    
         # 2. No-Touch શરત (prev_h < prev_e) અને તરત આગલી કેન્ડલમાં ડુપ્લિકેટ ન બને (i - entry_idx > 2)
         if (prev_h < prev_e) and (h > prev_h):
             # જો છેલ્લો સિગ્નલ 1-2 કેન્ડલ પહેલાં જ (09:20 -> 09:25) બન્યો હોય તો ડુપ્લિકેટ ન લેવો
