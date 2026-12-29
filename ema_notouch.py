@@ -39,6 +39,18 @@ def get_upstox_instruments():
             inst_map[item.get("trading_symbol")] = item.get("instrument_key")
     return inst_map
 
+def get_upstox_instruments():
+    url = "https://upstox.com"
+    res = requests.get(url, timeout=30)
+    with gzip.GzipFile(fileobj=io.BytesIO(res.content)) as f:
+        data = json.loads(f.read().decode('utf-8'))
+    
+    inst_map = {}
+    for item in data:
+        if item.get("segment") == "NSE_EQ" and item.get("instrument_type") == "EQ":
+            inst_map[item.get("trading_symbol")] = item.get("instrument_key")
+    return inst_map
+
 def fetch_5m_candles(instrument_key, access_token):
     headers = {
         "Accept": "application/json",
