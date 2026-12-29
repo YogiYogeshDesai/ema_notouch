@@ -148,10 +148,9 @@ def check_5ema_signals(df):
                     "ever_touched": touched_now
                 })
 
-    # દરેક શેર માટે ફક્ત સૌથી લેટેસ્ટ (છેલ્લો) એક્ટિવ સિગ્નલ જ એક વાર બતાવવા માટે
-    if active_signals:
-        return [active_signals[-1]]
-    return []
+    return active_signals
+
+
 
 def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     stock_results = []
