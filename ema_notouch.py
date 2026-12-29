@@ -38,14 +38,14 @@ def get_upstox_instruments():
             inst_map[item.get("trading_symbol")] = item.get("instrument_key")
     return inst_map
 
-def filter_stocks_above_1000(symbols, inst_map, access_token):
+def filter_stocks_price_vol(symbols, inst_map, access_token):
     headers = {
         "Accept": "application/json",
         "Authorization": f"Bearer {access_token}"
     }
-    quote_url = "".join(["https://", "api", ".upstox.com", "/v2/market-quote/ltp"])
+    quote_url = "".join(["https://", "api", ".upstox.com", "/v2/market-quote/quotes"])
     valid_keys = [inst_map[s] for s in symbols if s in inst_map]
-    above_1000_symbols = []
+    filtered_stocks = {}
     rev_map = {v: k for k, v in inst_map.items()}
 
     for i in range(0, len(valid_keys), 500):
@@ -56,10 +56,12 @@ def filter_stocks_above_1000(symbols, inst_map, access_token):
             data = res.json().get("data", {})
             for _, info in data.items():
                 ltp = info.get("last_price", 0)
+                vol = info.get("volume", 0)
                 token_key = info.get("instrument_token")
-                if ltp and ltp > 1000 and token_key in rev_map:
-                    above_1000_symbols.append(rev_map[token_key])
-    return above_1000_symbols
+                if ltp and (500 < ltp < 10000) and (vol > 100000) and token_key in rev_map:
+                    sym_name = rev_map[token_key]
+                    filtered_stocks[sym_name] = int(vol)
+    return filtered_stocks
 
 def fetch_5m_candles(instrument_key, access_token):
     headers = {
@@ -106,6 +108,7 @@ def check_5ema_signal(df):
     active_signal = None
     touch_idx = None
     touch_low = None
+    ever_touched = False
 
     for i in range(1, len(df)):
         h = df["high"].iloc[i]
@@ -118,32 +121,38 @@ def check_5ema_signal(df):
 
         # 1. એન્ટ્રી શરત: આગલી કેન્ડલ 5 EMA ની નીચે No-Touch હોય અને નવી 5m કેન્ડલ તેનો High તોડે
         if (prev_h < prev_e) and (h > prev_h):
+            ever_touched = (l <= e <= h)
             active_signal = {
                 "signal_time": ts.strftime("%d-%b %H:%M"),
                 "breakout_level": round(prev_h, 2),
-                "ema5": round(e, 2)
+                "ema5": round(e, 2),
+                "ever_touched": ever_touched
             }
-            touch_idx = None
-            touch_low = None
+            touch_idx = i if ever_touched else None
+            touch_low = l if ever_touched else None
 
-        # 2. એક્ઝિટ / રિમૂવ શરત: 5 EMA ની લાઈન ટચ કર્યા પછી 3 કેન્ડલમાં Low તૂટે તો રિમૂવ
-        if active_signal is not None:
-            if l <= e <= h and touch_idx is None:
-                touch_idx = i
-                touch_low = l
+        # 2. ટચ અને 3-કેન્ડલ રિમૂવ શરત
+        elif active_signal is not None:
+            if l <= e <= h:
+                ever_touched = True
+                active_signal["ever_touched"] = True
+                if touch_idx is None:
+                    touch_idx = i
+                    touch_low = l
             elif touch_idx is not None:
                 if (i - touch_idx) <= 3:
                     if l < touch_low:
                         active_signal = None
                         touch_idx = None
                         touch_low = None
+                        ever_touched = False
                 else:
                     touch_idx = None
                     touch_low = None
 
     return active_signal
 
-def process_single_stock(sym, inst_key, access_token, scan_time):
+def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     try:
         df = fetch_5m_candles(inst_key, access_token)
         if df.empty or len(df) < 15:
@@ -152,15 +161,22 @@ def process_single_stock(sym, inst_key, access_token, scan_time):
         sig = check_5ema_signal(df)
         if sig is not None:
             ltp = round(df["close"].iloc[-1], 2)
-            return [
+            # હજુ સુધી 5 EMA ને ટચ ન કરી હોય અને ઉપર હોય તો TOP પર આવશે
+            is_untouched_upside = (not sig["ever_touched"]) and (ltp > sig["ema5"])
+            priority = 0 if is_untouched_upside else 1
+            touch_status = "UNTOUCHED_UPSIDE (TOP)" if is_untouched_upside else "TOUCHED_ACTIVE"
+
+            row_data = [
                 sym,
                 ltp,
-                "NO TOUCH 5M BREAKOUT",
+                today_vol,
+                touch_status,
                 sig["signal_time"],
                 sig["breakout_level"],
                 sig["ema5"],
                 scan_time
             ]
+            return (priority, sig["signal_time"], row_data)
     except Exception:
         pass
     return None
@@ -190,8 +206,8 @@ def run_scanner():
     symbols = [s.strip() for s in master_ws.col_values(1)[1:] if s.strip()]
     inst_map = get_upstox_instruments()
 
-    symbols = filter_stocks_above_1000(symbols, inst_map, access_token)
-    print(f"Scanning {len(symbols)} stocks above Rs. 1000...")
+    filtered_map = filter_stocks_price_vol(symbols, inst_map, access_token)
+    print(f"Scanning {len(filtered_map)} stocks (Price 500-10000 & Vol > 1L)...")
 
     try:
         out_ws = sheet.worksheet(OUTPUT_TAB)
@@ -199,26 +215,33 @@ def run_scanner():
         out_ws = sheet.add_worksheet(title=OUTPUT_TAB, rows=500, cols=10)
 
     headers = [
-        "Symbol", "LTP", "Signal", "NoTouch_Breakout_Time",
-        "Breakout_High", "Current_5EMA", "Last_Updated"
+        "Symbol", "LTP", "Today_Volume", "Status",
+        "NoTouch_Breakout_Time", "Breakout_High", "Current_5EMA", "Last_Updated"
     ]
-    rows = [headers]
+    results = []
     scan_time = now_ist.strftime("%H:%M:%S")
 
-    # 10 Workers સાથે Parallel સ્કેનિંગ (20-25 સેકન્ડમાં બધા સ્ટોક પૂરા થશે)
     with ThreadPoolExecutor(max_workers=10) as executor:
         futures = [
-            executor.submit(process_single_stock, sym, inst_map[sym], access_token, scan_time)
-            for sym in symbols if sym in inst_map
+            executor.submit(process_single_stock, sym, inst_map[sym], vol, access_token, scan_time)
+            for sym, vol in filtered_map.items() if sym in inst_map
         ]
         for future in as_completed(futures):
             res = future.result()
             if res is not None:
-                rows.append(res)
+                results.append(res)
+
+    # પહેલા UNTOUCHED_UPSIDE (priority=0) ટોપ પર, અને તેમાં તાજો સમય સૌથી ઉપર
+    untouched = [r for r in results if r[0] == 0]
+    touched = [r for r in results if r[0] == 1]
+    untouched.sort(key=lambda x: x[1], reverse=True)
+    touched.sort(key=lambda x: x[1], reverse=True)
+
+    rows = [headers] + [r[2] for r in untouched] + [r[2] for r in touched]
 
     out_ws.clear()
     out_ws.update(rows, "A1")
-    print(f"Active 5 EMA No-Touch Stocks: {len(rows) - 1} updated at {scan_time}")
+    print(f"Updated {len(rows) - 1} stocks (Top Untouched: {len(untouched)}) at {scan_time}")
 
 if __name__ == "__main__":
     run_scanner()
