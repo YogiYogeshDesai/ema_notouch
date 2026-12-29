@@ -122,49 +122,56 @@ def check_5ema_signal(df):
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
 
-        # 1. જો આગલી કેન્ડલ 5 EMA ની નીચે No-Touch હોય તો સૌથી નીચા Low (11:40) નો સમય સાચવવો
-        if prev_h < prev_e:
-            if ll is None or prev_l < ll:
-                ll = prev_l
-                ll_time = prev_ts.strftime("%d-%b %H:%M")
-
-            # નવી 5m કેન્ડલ આગલી કેન્ડલનો High તોડે ત્યારે એન્ટ્રી
-            if h > prev_h:
-                touched_now = (l <= e <= h)
-                active_signal = {
-                    "signal_time": ll_time,
-                    "breakout_level": round(prev_h, 2),
-                    "ema5": round(e, 2),
-                    "ever_touched": touched_now
-                }
-                touch_idx = i if touched_now else None
-                touch_low = l if touched_now else None
-                ll = None
-                ll_time = None
-                continue
-        elif prev_l > prev_e:
-            # ફક્ત જ્યારે કેન્ડલ 5 EMA ની સંપૂર્ણ ઉપર જતી રહે ત્યારે જ જૂનો ll_time ભૂંસવો
-            ll = None
-            ll_time = None
-
-        # 2. 5 EMA ટચ થયા પછી 3 કેન્ડલમાં Low તૂટે તો રિમૂવ
+        # 1. પહેલા એક્ટિવ સિગ્નલનો Low તૂટ્યો કે નહીં તે ચેક કરવું
         if active_signal is not None:
-            if l <= e <= h:
-                active_signal["ever_touched"] = True
-                if touch_idx is None:
-                    touch_idx = i
-                    touch_low = l
-            elif touch_idx is not None:
-                if (i - touch_idx) <= 3:
-                    if l < touch_low:
-                        active_signal = None
+            # જો મૂળ No-Touch Low (દા.ત. 2120.1) તૂટે તો સિગ્નલ રિમૂવ
+            if l < active_signal["protected_low"]:
+                active_signal = None
+                touch_idx = None
+                touch_low = None
+            else:
+                # 5 EMA ટચ થયા પછી 3 કેન્ડલમાં Low તૂટે તો રિમૂવ
+                if l <= e <= h:
+                    active_signal["ever_touched"] = True
+                    if touch_idx is None:
+                        touch_idx = i
+                        touch_low = l
+                elif touch_idx is not None:
+                    if (i - touch_idx) <= 3:
+                        if l < touch_low:
+                            active_signal = None
+                            touch_idx = None
+                            touch_low = None
+                    else:
                         touch_idx = None
                         touch_low = None
-                else:
-                    touch_idx = None
-                    touch_low = None
+
+        # 2. જ્યાં સુધી જૂનો Low તૂટ્યો નથી (active_signal ચાલુ છે), ત્યાં સુધી નવો સમય ઓવરરાઈટ નહીં થાય
+        if active_signal is None:
+            if prev_h < prev_e:
+                if ll is None or prev_l < ll:
+                    ll = prev_l
+                    ll_time = prev_ts.strftime("%d-%b %H:%M")
+
+                if h > prev_h:
+                    touched_now = (l <= e <= h)
+                    active_signal = {
+                        "signal_time": ll_time,
+                        "breakout_level": round(prev_h, 2),
+                        "protected_low": ll,
+                        "ema5": round(e, 2),
+                        "ever_touched": touched_now
+                    }
+                    touch_idx = i if touched_now else None
+                    touch_low = l if touched_now else None
+                    ll = None
+                    ll_time = None
+            elif prev_l > prev_e:
+                ll = None
+                ll_time = None
 
     return active_signal
+
 
 
 
