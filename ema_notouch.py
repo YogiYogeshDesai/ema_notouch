@@ -101,14 +101,11 @@ def fetch_5m_candles(instrument_key, access_token):
 
     return df_5m
 
-def check_5ema_signal(df):
+def check_5ema_signals(df):
     df = df.copy()
     df["ema5"] = df["close"].ewm(span=5, adjust=False).mean()
 
-    active_signal = None
-    touch_idx = None
-    touch_low = None
-
+    active_signals = []
     ll = None
     ll_time = None
 
@@ -122,89 +119,72 @@ def check_5ema_signal(df):
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
 
-        # 1. પહેલા એક્ટિવ સિગ્નલનો Low તૂટ્યો કે નહીં તે ચેક કરવું
-        if active_signal is not None:
-            # જો મૂળ No-Touch Low (દા.ત. 2120.1) તૂટે તો સિગ્નલ રિમૂવ
-            if l < active_signal["protected_low"]:
-                active_signal = None
-                touch_idx = None
-                touch_low = None
-            else:
-                # 5 EMA ટચ થયા પછી 3 કેન્ડલમાં Low તૂટે તો રિમૂવ
-                if l <= e <= h:
-                    active_signal["ever_touched"] = True
-                    if touch_idx is None:
-                        touch_idx = i
-                        touch_low = l
-                elif touch_idx is not None:
-                    if (i - touch_idx) <= 3:
-                        if l < touch_low:
-                            active_signal = None
-                            touch_idx = None
-                            touch_low = None
-                    else:
-                        touch_idx = None
-                        touch_low = None
+        # 1. જ્યાં સુધી મૂળ No-Touch Low (દા.ત. 1495.10) ન તૂટે ત્યાં સુધી સિગ્નલ એક્ટિવ રહેશે
+        remaining = []
+        for sig in active_signals:
+            if l < sig["protected_low"]:
+                continue
 
-        # 2. જ્યાં સુધી જૂનો Low તૂટ્યો નથી (active_signal ચાલુ છે), ત્યાં સુધી નવો સમય ઓવરરાઈટ નહીં થાય
-        if active_signal is None:
-            if prev_h < prev_e:
-                if ll is None or prev_l < ll:
-                    ll = prev_l
-                    ll_time = prev_ts.strftime("%d-%b %H:%M")
+            if l <= e <= h:
+                sig["ever_touched"] = True
 
-                if h > prev_h:
+            remaining.append(sig)
+        active_signals = remaining
+
+        # 2. નવો No-Touch 5m બ્રેકઆઉટ બને તો લિસ્ટમાં ઉમેરવો (જૂનો લોક રહેશે)
+        if prev_h < prev_e:
+            if ll is None or prev_l < ll:
+                ll = prev_l
+                ll_time = prev_ts.strftime("%d-%b %H:%M")
+
+            if h > prev_h:
+                if not any(s["signal_time"] == ll_time for s in active_signals):
                     touched_now = (l <= e <= h)
-                    active_signal = {
+                    active_signals.append({
                         "signal_time": ll_time,
                         "breakout_level": round(prev_h, 2),
                         "protected_low": ll,
                         "ema5": round(e, 2),
                         "ever_touched": touched_now
-                    }
-                    touch_idx = i if touched_now else None
-                    touch_low = l if touched_now else None
-                    ll = None
-                    ll_time = None
-            elif prev_l > prev_e:
+                    })
                 ll = None
                 ll_time = None
+        elif prev_l > prev_e:
+            ll = None
+            ll_time = None
 
-    return active_signal
-
-
-
-
-
+    return active_signals
 
 def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
+    stock_results = []
     try:
         df = fetch_5m_candles(inst_key, access_token)
         if df.empty or len(df) < 15:
-            return None
+            return stock_results
 
-        sig = check_5ema_signal(df)
-        if sig is not None:
+        signals = check_5ema_signals(df)
+        if signals:
             ltp = round(df["close"].iloc[-1], 2)
-            # હજુ સુધી 5 EMA ને ટચ ન કરી હોય અને ઉપર હોય તો TOP પર આવશે
-            is_untouched_upside = (not sig["ever_touched"]) and (ltp > sig["ema5"])
-            priority = 0 if is_untouched_upside else 1
-            touch_status = "UNTOUCHED_UPSIDE (TOP)" if is_untouched_upside else "TOUCHED_ACTIVE"
+            live_ema5 = round(df["close"].ewm(span=5, adjust=False).mean().iloc[-1], 2)
+            for sig in signals:
+                is_untouched_upside = (not sig["ever_touched"]) and (ltp > live_ema5)
+                priority = 0 if is_untouched_upside else 1
+                touch_status = "UNTOUCHED_UPSIDE (TOP)" if is_untouched_upside else "TOUCHED_ACTIVE"
 
-            row_data = [
-                sym,
-                ltp,
-                today_vol,
-                touch_status,
-                sig["signal_time"],
-                sig["breakout_level"],
-                sig["ema5"],
-                scan_time
-            ]
-            return (priority, sig["signal_time"], row_data)
+                row_data = [
+                    sym,
+                    ltp,
+                    today_vol,
+                    touch_status,
+                    sig["signal_time"],
+                    sig["breakout_level"],
+                    live_ema5,
+                    scan_time
+                ]
+                stock_results.append((priority, sig["signal_time"], row_data))
     except Exception:
         pass
-    return None
+    return stock_results
 
 def run_scanner():
     now_ist = datetime.now(IST)
@@ -253,10 +233,9 @@ def run_scanner():
         ]
         for future in as_completed(futures):
             res = future.result()
-            if res is not None:
-                results.append(res)
+            if res:
+                results.extend(res)
 
-    # પહેલા UNTOUCHED_UPSIDE (priority=0) ટોપ પર, અને તેમાં તાજો સમય સૌથી ઉપર
     untouched = [r for r in results if r[0] == 0]
     touched = [r for r in results if r[0] == 1]
     untouched.sort(key=lambda x: x[1], reverse=True)
@@ -266,7 +245,7 @@ def run_scanner():
 
     out_ws.clear()
     out_ws.update(rows, "A1")
-    print(f"Updated {len(rows) - 1} stocks (Top Untouched: {len(untouched)}) at {scan_time}")
+    print(f"Updated {len(rows) - 1} signals (Top Untouched: {len(untouched)}) at {scan_time}")
 
 if __name__ == "__main__":
     run_scanner()
