@@ -58,7 +58,8 @@ def filter_stocks_price_vol(symbols, inst_map, access_token):
                 ltp = info.get("last_price", 0)
                 vol = info.get("volume", 0)
                 token_key = info.get("instrument_token")
-                if ltp and (500 < ltp < 10000) and (vol > 100000) and token_key in rev_map:
+                # રાત્રે Quote API માં volume 0 થાય તો પણ સ્ટોક સ્કિપ ન થાય તે માટે અહીં ફક્ત પ્રાઈસ ફિલ્ટર રાખ્યું છે
+                if ltp and (500 < ltp < 10000) and token_key in rev_map:
                     sym_name = rev_map[token_key]
                     filtered_stocks[sym_name] = int(vol)
     return filtered_stocks
@@ -91,7 +92,6 @@ def fetch_5m_candles(instrument_key, access_token):
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").set_index("timestamp")
 
-    # TradingView મુજબ 09:15, 09:20, 09:25 કેન્ડલ બનાવવા માટે offset="15min"
     df_5m = df.resample("5min", offset="15min").agg({
         "open": "first",
         "high": "max",
@@ -115,7 +115,6 @@ def check_5ema_signals(df):
         l = df["low"].iloc[i]
         e = df["ema5"].iloc[i]
 
-        prev_o = df["open"].iloc[i - 1]
         prev_h = df["high"].iloc[i - 1]
         prev_l = df["low"].iloc[i - 1]
         prev_c = df["close"].iloc[i - 1]
@@ -125,7 +124,6 @@ def check_5ema_signals(df):
         if prev_ts.date() != latest_available_date:
             continue
 
-        # 1. જો એક્ટિવ સિગ્નલનો Low તૂટે તો તેને દૂર કરો
         if first_candle_sig is not None:
             if i > first_candle_sig["entry_idx"] and l < first_candle_sig["protected_low"]:
                 first_candle_sig = None
@@ -138,7 +136,6 @@ def check_5ema_signals(df):
             elif l <= e <= h:
                 latest_notouch_sig["ever_touched"] = True
 
-        # 2. સવારની 09:15 કેન્ડલ (જો 5 EMA ની નીચે ક્લોઝ થઈ હોય)
         if prev_ts.hour == 9 and prev_ts.minute == 15:
             if prev_c < prev_e:
                 first_candle_sig = {
@@ -150,7 +147,6 @@ def check_5ema_signals(df):
                     "ever_touched": (prev_l <= prev_e <= prev_h)
                 }
 
-        # 3. No-Touch કેન્ડલ (આગલી કેન્ડલ 5 EMA ની નીચે હોય અને નવી કેન્ડલ તેનો High તોડે)
         if (prev_h < prev_e) and (h > prev_h):
             sig_time = prev_ts.strftime("%d-%b %H:%M")
             touched_now = (l <= e <= h)
@@ -167,7 +163,6 @@ def check_5ema_signals(df):
     if latest_notouch_sig is not None:
         results.append(latest_notouch_sig)
     if first_candle_sig is not None:
-        # જો બંને સમય અલગ હોય તો 09:15 પણ ઉમેરો
         if not any(s["signal_time"] == first_candle_sig["signal_time"] for s in results):
             results.append(first_candle_sig)
 
@@ -178,6 +173,14 @@ def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     try:
         df = fetch_5m_candles(inst_key, access_token)
         if df.empty or len(df) < 15:
+            return stock_results
+
+        latest_date = df["timestamp"].iloc[-1].date()
+        candle_vol = int(df[df["timestamp"].dt.date == latest_date]["volume"].sum())
+        final_vol = max(today_vol, candle_vol)
+
+        # દિવસનું કુલ વોલ્યુમ 1 લાખથી ઓછું હોય તો સ્કિપ કરો
+        if final_vol <= 100000:
             return stock_results
 
         signals = check_5ema_signals(df)
@@ -192,7 +195,7 @@ def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
                 row_data = [
                     sym,
                     ltp,
-                    today_vol,
+                    final_vol,
                     touch_status,
                     sig["signal_time"],
                     sig["breakout_level"],
@@ -230,7 +233,7 @@ def run_scanner():
     inst_map = get_upstox_instruments()
 
     filtered_map = filter_stocks_price_vol(symbols, inst_map, access_token)
-    print(f"Scanning {len(filtered_map)} stocks (Price 500-10000 & Vol > 1L)...")
+    print(f"Scanning {len(filtered_map)} stocks (Price 500-10000)...")
 
     try:
         out_ws = sheet.worksheet(OUTPUT_TAB)
