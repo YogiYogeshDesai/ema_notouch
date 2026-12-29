@@ -67,32 +67,41 @@ def fetch_5m_candles(instrument_key, access_token):
         "Authorization": f"Bearer {access_token}"
     }
     today = datetime.now(IST).strftime("%Y-%m-%d")
-    from_date = (datetime.now(IST) - timedelta(days=5)).strftime("%Y-%m-%d")
+    from_date = (datetime.now(IST) - timedelta(days=3)).strftime("%Y-%m-%d")
     encoded_key = requests.utils.quote(instrument_key, safe='')
     base_api = "".join(["https://", "api", ".upstox.com", "/v2/historical-candle"])
 
-    hist_url = f"{base_api}/{encoded_key}/5minute/{today}/{from_date}"
+    # 1. છેલ્લા 3 દિવસનો 1minute ડેટા લેવો
+    hist_url = f"{base_api}/{encoded_key}/1minute/{today}/{from_date}"
     r_hist = requests.get(hist_url, headers=headers, timeout=15)
     candles = []
     if r_hist.status_code == 200:
         candles.extend(r_hist.json().get("data", {}).get("candles", []))
-    else:
-        print(f"Hist Error {r_hist.status_code}: {r_hist.text[:120]}")
 
-    intra_url = f"{base_api}/intraday/{encoded_key}/5minute"
+    # 2. આજનો લાઈવ 1minute ડેટા લેવો
+    intra_url = f"{base_api}/intraday/{encoded_key}/1minute"
     r_intra = requests.get(intra_url, headers=headers, timeout=15)
     if r_intra.status_code == 200:
         candles.extend(r_intra.json().get("data", {}).get("candles", []))
-    else:
-        print(f"Intra Error {r_intra.status_code}: {r_intra.text[:120]}")
 
     if not candles:
         return pd.DataFrame()
 
     df = pd.DataFrame(candles, columns=["timestamp", "open", "high", "low", "close", "volume", "oi"])
     df["timestamp"] = pd.to_datetime(df["timestamp"])
-    df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
-    return df
+    df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").set_index("timestamp")
+
+    # 1minute કેન્ડલને 5-મિનિટ (5min) કેન્ડલમાં કન્વર્ટ કરવી
+    df_5m = df.resample("5min", origin="start_day", offset="15min").agg({
+        "open": "first",
+        "high": "max",
+        "low": "min",
+        "close": "last",
+        "volume": "sum"
+    }).dropna().reset_index()
+
+    return df_5m
+
 
 
 def calc_ema_notouch(df, length):
