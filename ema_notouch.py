@@ -28,19 +28,8 @@ def get_gspread_client():
     return gspread.service_account_from_dict(creds_json)
 
 def get_upstox_instruments():
-    url = "https://upstox.com"
-    res = requests.get(url, timeout=30)
-    with gzip.GzipFile(fileobj=io.BytesIO(res.content)) as f:
-        data = json.loads(f.read().decode('utf-8'))
-    
-    inst_map = {}
-    for item in data:
-        if item.get("segment") == "NSE_EQ" and item.get("instrument_type") == "EQ":
-            inst_map[item.get("trading_symbol")] = item.get("instrument_key")
-    return inst_map
-
-def get_upstox_instruments():
-    url = "https://upstox.com"
+    base_asset = "https://" + "https://upstox.com"
+    url = base_asset + "/market-quote/instruments/exchange/NSE.json.gz"
     res = requests.get(url, timeout=30)
     with gzip.GzipFile(fileobj=io.BytesIO(res.content)) as f:
         data = json.loads(f.read().decode('utf-8'))
@@ -59,14 +48,15 @@ def fetch_5m_candles(instrument_key, access_token):
     today = datetime.now(IST).strftime("%Y-%m-%d")
     from_date = (datetime.now(IST) - timedelta(days=5)).strftime("%Y-%m-%d")
     encoded_key = requests.utils.quote(instrument_key, safe='')
+    base_api = "https://" + "https://upstox.com"
 
-    hist_url = f"https://upstox.com{encoded_key}/5minute/{today}/{from_date}"
+    hist_url = f"{base_api}/{encoded_key}/5minute/{today}/{from_date}"
     r_hist = requests.get(hist_url, headers=headers, timeout=15)
     candles = []
     if r_hist.status_code == 200:
         candles.extend(r_hist.json().get("data", {}).get("candles", []))
 
-    intra_url = f"https://upstox.com{encoded_key}/5minute"
+    intra_url = f"{base_api}/intraday/{encoded_key}/5minute"
     r_intra = requests.get(intra_url, headers=headers, timeout=15)
     if r_intra.status_code == 200:
         candles.extend(r_intra.json().get("data", {}).get("candles", []))
@@ -78,6 +68,7 @@ def fetch_5m_candles(instrument_key, access_token):
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
     return df
+
 
 def calc_ema_notouch(df, length):
     ema_series = df["close"].ewm(span=length, adjust=False).mean()
