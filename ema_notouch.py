@@ -44,7 +44,8 @@ def filter_stocks_price_vol(symbols, inst_map, access_token):
         "Authorization": f"Bearer {access_token}"
     }
     quote_url = "".join(["https://", "api", ".upstox.com", "/v2/market-quote/quotes"])
-    valid_keys = [inst_map[s] for s in symbols if s in inst_map]
+    unique_symbols = list(dict.fromkeys(symbols))
+    valid_keys = [inst_map[s] for s in unique_symbols if s in inst_map]
     filtered_stocks = {}
     rev_map = {v: k for k, v in inst_map.items()}
 
@@ -91,8 +92,7 @@ def fetch_5m_candles(instrument_key, access_token):
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").set_index("timestamp")
 
-    # TradingView મુજબ 09:15, 09:20, 09:25 કેન્ડલ બનાવવા માટે offset="15min"
-    df_5m = df.resample("5min", offset="15min").agg({
+    df_5m = df.resample("5min").agg({
         "open": "first",
         "high": "max",
         "low": "min",
@@ -105,10 +105,9 @@ def fetch_5m_candles(instrument_key, access_token):
 def check_5ema_signals(df):
     df = df.copy()
     df["ema5"] = df["close"].ewm(span=5, adjust=False).mean()
-    latest_available_date = df["timestamp"].iloc[-1].date()
+    latest_date = df["timestamp"].iloc[-1].date()
 
     active_signals = []
-    alert_candle = None
 
     for i in range(1, len(df)):
         h = df["high"].iloc[i]
@@ -117,56 +116,38 @@ def check_5ema_signals(df):
 
         prev_h = df["high"].iloc[i - 1]
         prev_l = df["low"].iloc[i - 1]
-        prev_c = df["close"].iloc[i - 1]
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
 
-        if prev_ts.date() != latest_available_date:
+        if prev_ts.date() != latest_date:
             continue
 
-        # 1. જો એક્ટિવ સિગ્નલનો Low (લીલી લાઈન) તૂટે તો જ સિગ્નલ દૂર કરો
+        # બ્રેકઆઉટ પછીની આગલી 5 કેન્ડલમાં Low તૂટે તો સિગ્નલ રિમૂવ
         remaining = []
         for sig in active_signals:
-            if i > sig["entry_idx"] and l < sig["protected_low"]:
+            candles_passed = i - sig["entry_idx"]
+            if 1 <= candles_passed <= 5 and l < sig["protected_low"]:
                 continue
+
             if l <= e <= h:
                 sig["ever_touched"] = True
+
             remaining.append(sig)
         active_signals = remaining
 
-        # 2. ચાર્ટ મુજબ: કેન્ડલનો High 5 EMA ની નીચે હોય (અથવા 0.05% ની નજીક) અને Close નીચે હોય
-        is_notouch = (prev_h <= prev_e * 1.0005) and (prev_c < prev_e)
-
-        if not is_notouch:
-            alert_candle = None
-        else:
-            if alert_candle is None:
-                alert_candle = {
-                    "high": prev_h,
-                    "low": prev_l,
-                    "time": prev_ts.strftime("%d-%b %H:%M")
-                }
-            else:
-                # ચાર્ટની જેમ: જાંબલી લાઈન નીચે શિફ્ટ થાય અને લીલી લાઈન સૌથી નીચે રહે
-                if prev_h < alert_candle["high"]:
-                    alert_candle["high"] = prev_h
-                    alert_candle["time"] = prev_ts.strftime("%d-%b %H:%M")
-                if prev_l < alert_candle["low"]:
-                    alert_candle["low"] = prev_l
-
-        # 3. જાંબલી લાઈન (Breakout High) તૂટે ત્યારે સિગ્નલ એક્ટિવ કરો
-        if alert_candle is not None and h > alert_candle["high"]:
-            if not any(s["signal_time"] == alert_candle["time"] for s in active_signals):
+        # આગલી કેન્ડલ 5 EMA ની નીચે હોય અને નવી કેન્ડલ તેનો High તોડે
+        if (prev_h < prev_e) and (h > prev_h):
+            sig_time = prev_ts.strftime("%d-%b %H:%M")
+            if not any(s["signal_time"] == sig_time for s in active_signals):
                 touched_now = (l <= e <= h)
                 active_signals.append({
-                    "signal_time": alert_candle["time"],
-                    "breakout_level": round(alert_candle["high"], 2),
-                    "protected_low": alert_candle["low"],
+                    "signal_time": sig_time,
+                    "breakout_level": round(prev_h, 2),
+                    "protected_low": prev_l,
                     "entry_idx": i,
                     "ema5": round(e, 2),
                     "ever_touched": touched_now
                 })
-            alert_candle = None
 
     return active_signals
 
