@@ -88,10 +88,9 @@ def fetch_5m_candles(instrument_key, access_token):
         return pd.DataFrame()
 
     df = pd.DataFrame(candles, columns=["timestamp", "open", "high", "low", "close", "volume", "oi"])
-    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    df["timestamp"] = pd.to_datetime(df["timestamp"]).dt.tz_convert(IST)
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").set_index("timestamp")
 
-    # TradingView મુજબ 09:15, 09:20, 09:25 કેન્ડલ બનાવવા માટે origin="start_day"
     df_5m = df.resample("5min", origin="start_day").agg({
         "open": "first",
         "high": "max",
@@ -102,17 +101,11 @@ def fetch_5m_candles(instrument_key, access_token):
 
     return df_5m
 
-def check_5ema_signals(df):
+def check_5ema_signals(df, sym=""):
     df = df.copy()
     df["ema5"] = df["close"].ewm(span=5, adjust=False).mean()
     
     latest_date = df["timestamp"].iloc[-1].date()
-    day_df = df[df["timestamp"].dt.date == latest_date]
-    
-    # દિવસનું કુલ વોલ્યુમ 1 લાખથી ઓછું હોય તો સ્કિપ કરો
-    if day_df["volume"].sum() <= 100000:
-        return []
-
     active_signals = []
 
     for i in range(1, len(df)):
@@ -133,6 +126,8 @@ def check_5ema_signals(df):
         for sig in active_signals:
             candles_passed = i - sig["entry_idx"]
             if 1 <= candles_passed <= 5 and l < sig["protected_low"]:
+                if sym == "ANJALILAB":
+                    print(f"ANJALILAB Signal {sig['signal_time']} removed because low {l} < {sig['protected_low']} on candle {candles_passed}")
                 continue
             if l <= e <= h:
                 sig["ever_touched"] = True
@@ -142,6 +137,8 @@ def check_5ema_signals(df):
         # 2. આગલી કેન્ડલ 5 EMA ની નીચે હોય (No-Touch) અને નવી કેન્ડલ તેનો High તોડે
         if (prev_h < prev_e) and (h > prev_h):
             sig_time = prev_ts.strftime("%d-%b %H:%M")
+            if sym == "ANJALILAB":
+                print(f"ANJALILAB Signal Found: Time={sig_time}, High={prev_h}, Low={prev_l}, EMA={round(prev_e,2)}")
             if not any(s["signal_time"] == sig_time for s in active_signals):
                 touched_now = (l <= e <= h)
                 active_signals.append({
@@ -160,6 +157,8 @@ def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     try:
         df = fetch_5m_candles(inst_key, access_token)
         if df.empty or len(df) < 15:
+            if sym == "ANJALILAB":
+                print("ANJALILAB: DataFrame is empty!")
             return stock_results
 
         latest_date = df["timestamp"].iloc[-1].date()
@@ -167,7 +166,12 @@ def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
         if actual_vol == 0:
             actual_vol = today_vol
 
-        signals = check_5ema_signals(df)
+        if actual_vol <= 100000 and today_vol <= 100000:
+            if sym == "ANJALILAB":
+                print(f"ANJALILAB skipped due to low volume: actual={actual_vol}, quote={today_vol}")
+            return stock_results
+
+        signals = check_5ema_signals(df, sym)
         if signals:
             ltp = round(df["close"].iloc[-1], 2)
             live_ema5 = round(df["close"].ewm(span=5, adjust=False).mean().iloc[-1], 2)
@@ -179,7 +183,7 @@ def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
                 row_data = [
                     sym,
                     ltp,
-                    actual_vol,
+                    max(actual_vol, today_vol),
                     touch_status,
                     sig["signal_time"],
                     sig["breakout_level"],
@@ -187,8 +191,9 @@ def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
                     scan_time
                 ]
                 stock_results.append((priority, sig["signal_time"], row_data))
-    except Exception:
-        pass
+    except Exception as ex:
+        if sym == "ANJALILAB":
+            print(f"ANJALILAB Error: {ex}")
     return stock_results
 
 def run_scanner():
@@ -216,8 +221,10 @@ def run_scanner():
     symbols = [s.strip() for s in master_ws.col_values(1)[1:] if s.strip()]
     inst_map = get_upstox_instruments()
 
+    print(f"ANJALILAB in Master_Data: {'ANJALILAB' in symbols}, in Upstox: {'ANJALILAB' in inst_map}")
+
     filtered_map = filter_stocks_price_vol(symbols, inst_map, access_token)
-    print(f"Scanning {len(filtered_map)} stocks (Price 500-10000)...")
+    print(f"Scanning {len(filtered_map)} stocks (ANJALILAB included: {'ANJALILAB' in filtered_map})...")
 
     try:
         out_ws = sheet.worksheet(OUTPUT_TAB)
@@ -250,7 +257,10 @@ def run_scanner():
 
     out_ws.clear()
     out_ws.update(rows, "A1")
+
     print(f"Updated {len(rows) - 1} signals (Top Untouched: {len(untouched)}) at {scan_time}")
 
 if __name__ == "__main__":
     run_scanner()
+
+
