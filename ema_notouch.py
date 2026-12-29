@@ -91,7 +91,7 @@ def fetch_5m_candles(instrument_key, access_token):
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").set_index("timestamp")
 
-    df_5m = df.resample("5min", origin="start_day", offset="15min").agg({
+    df_5m = df.resample("5min").agg({
         "open": "first",
         "high": "max",
         "low": "min",
@@ -108,7 +108,6 @@ def check_5ema_signal(df):
     active_signal = None
     touch_idx = None
     touch_low = None
-    ever_touched = False
 
     for i in range(1, len(df)):
         h = df["high"].iloc[i]
@@ -119,22 +118,22 @@ def check_5ema_signal(df):
         prev_h = df["high"].iloc[i - 1]
         prev_e = df["ema5"].iloc[i - 1]
 
-        # 1. એન્ટ્રી શરત: આગલી કેન્ડલ 5 EMA ની નીચે No-Touch હોય અને નવી 5m કેન્ડલ તેનો High તોડે
+        # 1. નવું No-Touch 5m બ્રેકઆઉટ બને તો તરત નવો સમય અને ફ્રેશ સ્ટેટસ સેટ કરવું
         if (prev_h < prev_e) and (h > prev_h):
-            ever_touched = (l <= e <= h)
+            touched_now = (l <= e <= h)
             active_signal = {
                 "signal_time": ts.strftime("%d-%b %H:%M"),
                 "breakout_level": round(prev_h, 2),
                 "ema5": round(e, 2),
-                "ever_touched": ever_touched
+                "ever_touched": touched_now
             }
-            touch_idx = i if ever_touched else None
-            touch_low = l if ever_touched else None
+            touch_idx = i if touched_now else None
+            touch_low = l if touched_now else None
+            continue
 
-        # 2. ટચ અને 3-કેન્ડલ રિમૂવ શરત
-        elif active_signal is not None:
+        # 2. સિગ્નલ બન્યા પછી 5 EMA ટચ થાય અને 3 કેન્ડલમાં Low તૂટે તો રિમૂવ
+        if active_signal is not None:
             if l <= e <= h:
-                ever_touched = True
                 active_signal["ever_touched"] = True
                 if touch_idx is None:
                     touch_idx = i
@@ -145,12 +144,12 @@ def check_5ema_signal(df):
                         active_signal = None
                         touch_idx = None
                         touch_low = None
-                        ever_touched = False
                 else:
                     touch_idx = None
                     touch_low = None
 
     return active_signal
+
 
 def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     try:
