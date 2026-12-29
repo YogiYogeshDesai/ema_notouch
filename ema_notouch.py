@@ -6,32 +6,27 @@ import time
 import requests
 import pandas as pd
 import gspread
-from oauth2client.service_account import ServiceAccountCredentials
 from datetime import datetime, timedelta
 import pytz
 
 # ================= CONFIGURATION =================
 IST = pytz.timezone('Asia/Kolkata')
+
+# Token Sheet Settings
+TOKEN_SHEET_ID = "1kIKvEm7YGPdYwSH4aW6ozulQM0D1KwSjO9DNDz40jQY"
+TOKEN_TAB_NAME = "Config"
+TOKEN_CELL = "B1"
+
+# Screener Sheet Settings
 SHEET_NAME = "Yogi_3000_Screener"
 MASTER_TAB = "Master_Data"
 OUTPUT_TAB = "EMA_NoTouch_Data"
 OFFSET_FACTOR = 0.0008  # Pine Script મુજબ 0.08% Purple Offset
 
-def connect_google_sheet():
+def get_gspread_client():
     creds_json = json.loads(os.environ["GCP_CREDENTIALS"])
-    scope = [
-        "https://google.com",
-        "https://googleapis.com"
-    ]
-    creds = ServiceAccountCredentials.from_json_keyfile_dict(creds_json, scope)
-    client = gspread.authorize(creds)
-    return client.open(SHEET_NAME)
+    return gspread.service_account_from_dict(creds_json)
 
-def get_upstox_instruments():
-    url = "https://upstox.com"
-    res = requests.get(url, timeout=30)
-    with gzip.GzipFile(fileobj=io.BytesIO(res.content)) as f:
-        data = json.loads(f.read().decode('utf-8'))
     
     inst_map = {}
     for item in data:
