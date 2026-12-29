@@ -12,16 +12,14 @@ import pytz
 # ================= CONFIGURATION =================
 IST = pytz.timezone('Asia/Kolkata')
 
-# Token Sheet Settings
 TOKEN_SHEET_ID = "1kIKvEm7YGPdYwSH4aW6ozulQM0D1KwSjO9DNDz40jQY"
 TOKEN_TAB_NAME = "Config"
 TOKEN_CELL = "B1"
 
-# Screener Sheet Settings
 SHEET_NAME = "Yogi_3000_Screener"
 MASTER_TAB = "Master_Data"
 OUTPUT_TAB = "EMA_NoTouch_Data"
-OFFSET_FACTOR = 0.0008  # Pine Script મુજબ 0.08% Purple Offset
+OFFSET_FACTOR = 0.0008
 
 def get_gspread_client():
     creds_json = json.loads(os.environ["GCP_CREDENTIALS"])
@@ -39,6 +37,29 @@ def get_upstox_instruments():
         if item.get("segment") == "NSE_EQ" and item.get("instrument_type") == "EQ":
             inst_map[item.get("trading_symbol")] = item.get("instrument_key")
     return inst_map
+
+def filter_stocks_above_1000(symbols, inst_map, access_token):
+    headers = {
+        "Accept": "application/json",
+        "Authorization": f"Bearer {access_token}"
+    }
+    quote_url = "".join(["https://", "api", ".upstox.com", "/v2/market-quote/ltp"])
+    valid_keys = [inst_map[s] for s in symbols if s in inst_map]
+    above_1000_symbols = []
+    rev_map = {v: k for k, v in inst_map.items()}
+
+    for i in range(0, len(valid_keys), 500):
+        batch = valid_keys[i:i+500]
+        params = {"instrument_key": ",".join(batch)}
+        res = requests.get(quote_url, headers=headers, params=params, timeout=20)
+        if res.status_code == 200:
+            data = res.json().get("data", {})
+            for _, info in data.items():
+                ltp = info.get("last_price", 0)
+                token_key = info.get("instrument_token")
+                if ltp and ltp > 1000 and token_key in rev_map:
+                    above_1000_symbols.append(rev_map[token_key])
+    return above_1000_symbols
 
 def fetch_5m_candles(instrument_key, access_token):
     headers = {
@@ -69,7 +90,6 @@ def fetch_5m_candles(instrument_key, access_token):
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
     return df
 
-
 def calc_ema_notouch(df, length):
     ema_series = df["close"].ewm(span=length, adjust=False).mean()
     
@@ -87,7 +107,6 @@ def calc_ema_notouch(df, length):
         above = l > e
         below = h < e
 
-        # ---------- RED LINE (Resistance) ----------
         if above and no_touch:
             if hh is None or h > hh:
                 hh = h
@@ -98,7 +117,6 @@ def calc_ema_notouch(df, length):
         if red_price is not None and h > red_price:
             red_price = None
 
-        # ---------- GREEN LINE (Support) ----------
         if below and no_touch:
             if ll is None or l < ll:
                 ll = l
@@ -146,7 +164,6 @@ def run_scanner():
 
     client = get_gspread_client()
 
-    # 1. Token Sheet માંથી Upstox Access Token લેવો
     token_sheet = client.open_by_key(TOKEN_SHEET_ID)
     token_ws = token_sheet.worksheet(TOKEN_TAB_NAME)
     access_token = token_ws.acell(TOKEN_CELL).value
@@ -154,14 +171,13 @@ def run_scanner():
         print(f"Upstox Access Token not found in {TOKEN_TAB_NAME} {TOKEN_CELL}.")
         return
 
-    # 2. Screener Sheet માંથી સ્ટોક લિસ્ટ લેવી
     sheet = client.open(SHEET_NAME)
     master_ws = sheet.worksheet(MASTER_TAB)
     symbols = [s.strip() for s in master_ws.col_values(1)[1:] if s.strip()]
     inst_map = get_upstox_instruments()
+
     symbols = filter_stocks_above_1000(symbols, inst_map, access_token)
     print(f"Total stocks above Rs. 1000: {len(symbols)}")
-
 
     try:
         out_ws = sheet.worksheet(OUTPUT_TAB)
@@ -181,29 +197,26 @@ def run_scanner():
         inst_key = inst_map.get(sym)
         if not inst_key:
             continue
-def filter_stocks_above_1000(symbols, inst_map, access_token):
-    headers = {
-        "Accept": "application/json",
-        "Authorization": f"Bearer {access_token}"
-    }
-    quote_url = "".join(["https://", "api", ".upstox.com", "/v2/market-quote/ltp"])
-    valid_keys = [inst_map[s] for s in symbols if s in inst_map]
-    above_1000_symbols = []
-    rev_map = {v: k for k, v in inst_map.items()}
 
-    # 500-500 ના ગ્રુપમાં એકસાથે LTP ચેક કરવો (ખૂબ જ ફાસ્ટ)
-    for i in range(0, len(valid_keys), 500):
-        batch = valid_keys[i:i+500]
-        params = {"instrument_key": ",".join(batch)}
-        res = requests.get(quote_url, headers=headers, params=params, timeout=20)
-        if res.status_code == 200:
-            data = res.json().get("data", {})
-            for _, info in data.items():
-                ltp = info.get("last_price", 0)
-                token_key = info.get("instrument_token")
-                if ltp and ltp > 1000 and token_key in rev_map:
-                    above_1000_symbols.append(rev_map[token_key])
-    return above_1000_symbols
+    try:
+        out_ws = sheet.worksheet(OUTPUT_TAB)
+    except gspread.WorksheetNotFound:
+        out_ws = sheet.add_worksheet(title=OUTPUT_TAB, rows=len(symbols) + 50, cols=20)
+
+    headers = [
+        "Symbol", "Time", "LTP",
+        "EMA5_Status", "EMA5_Red", "EMA5_Red_Purple", "EMA5_Green", "EMA5_Green_Purple",
+        "EMA20_Status", "EMA20_Red", "EMA20_Red_Purple", "EMA20_Green", "EMA20_Green_Purple",
+        "EMA50_Status", "EMA50_Red", "EMA50_Red_Purple", "EMA50_Green", "EMA50_Green_Purple"
+    ]
+    rows = [headers]
+    scan_time = now_ist.strftime("%H:%M:%S")
+
+    for sym in symbols:
+        inst_key = inst_map.get(sym)
+        if not inst_key:
+            continue
+
         try:
             df = fetch_5m_candles(inst_key, access_token)
             if df.empty or len(df) < 50:
@@ -230,3 +243,4 @@ def filter_stocks_above_1000(symbols, inst_map, access_token):
 
 if __name__ == "__main__":
     run_scanner()
+
