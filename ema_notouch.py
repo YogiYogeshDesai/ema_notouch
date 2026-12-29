@@ -58,7 +58,6 @@ def filter_stocks_price_vol(symbols, inst_map, access_token):
                 ltp = info.get("last_price", 0)
                 vol = info.get("volume", 0)
                 token_key = info.get("instrument_token")
-                # રાત્રે volume API માં 0 બતાવે તો પણ historical volume થી ચેક થશે, અહીં ફક્ત પ્રાઈસ ફિલ્ટર રાખ્યું છે
                 if ltp and (500 < ltp < 10000) and token_key in rev_map:
                     sym_name = rev_map[token_key]
                     filtered_stocks[sym_name] = int(vol)
@@ -74,14 +73,13 @@ def fetch_5m_candles(instrument_key, access_token):
     encoded_key = requests.utils.quote(instrument_key, safe='')
     base_api = "".join(["https://", "api", ".upstox.com", "/v2/historical-candle"])
 
-    # સીધો 5-મિનિટનો TradingView જેવો જ ચાર્ટ ડેટા લાવો (resample કરવાની ભૂલ નહીં થાય)
-    hist_url = f"{base_api}/{encoded_key}/5minute/{today}/{from_date}"
+    hist_url = f"{base_api}/{encoded_key}/1minute/{today}/{from_date}"
     r_hist = requests.get(hist_url, headers=headers, timeout=15)
     candles = []
     if r_hist.status_code == 200:
         candles.extend(r_hist.json().get("data", {}).get("candles", []))
 
-    intra_url = f"{base_api}/intraday/{encoded_key}/5minute"
+    intra_url = f"{base_api}/intraday/{encoded_key}/1minute"
     r_intra = requests.get(intra_url, headers=headers, timeout=15)
     if r_intra.status_code == 200:
         candles.extend(r_intra.json().get("data", {}).get("candles", []))
@@ -91,9 +89,18 @@ def fetch_5m_candles(instrument_key, access_token):
 
     df = pd.DataFrame(candles, columns=["timestamp", "open", "high", "low", "close", "volume", "oi"])
     df["timestamp"] = pd.to_datetime(df["timestamp"])
-    df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
+    df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").set_index("timestamp")
 
-    return df
+    # TradingView મુજબ 09:15, 09:20, 09:25 કેન્ડલ બનાવવા માટે origin="start_day"
+    df_5m = df.resample("5min", origin="start_day").agg({
+        "open": "first",
+        "high": "max",
+        "low": "min",
+        "close": "last",
+        "volume": "sum"
+    }).dropna().reset_index()
+
+    return df_5m
 
 def check_5ema_signals(df):
     df = df.copy()
@@ -102,16 +109,14 @@ def check_5ema_signals(df):
     latest_date = df["timestamp"].iloc[-1].date()
     day_df = df[df["timestamp"].dt.date == latest_date]
     
-    # આખા દિવસનું વોલ્યુમ 1 લાખથી ઓછું હોય તો સ્કિપ કરો
+    # દિવસનું કુલ વોલ્યુમ 1 લાખથી ઓછું હોય તો સ્કિપ કરો
     if day_df["volume"].sum() <= 100000:
         return []
 
     active_signals = []
 
     for i in range(1, len(df)):
-        ts = df["timestamp"].iloc[i]
         prev_ts = df["timestamp"].iloc[i - 1]
-
         if prev_ts.date() != latest_date:
             continue
 
