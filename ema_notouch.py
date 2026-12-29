@@ -92,7 +92,6 @@ def fetch_5m_candles(instrument_key, access_token):
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").set_index("timestamp")
 
-    # TradingView મુજબ 09:15, 09:20, 09:25 કેન્ડલ બનાવવા માટે offset="15min"
     df_5m = df.resample("5min", offset="15min").agg({
         "open": "first",
         "high": "max",
@@ -123,7 +122,6 @@ def check_5ema_signals(df):
         if prev_ts.date() != latest_available_date:
             continue
 
-        # 1. બ્રેકઆઉટ પછીની આગલી 5 કેન્ડલમાં જો Low તૂટે તો તે સિગ્નલ દૂર કરો
         remaining = []
         for sig in active_signals:
             candles_passed = i - sig["entry_idx"]
@@ -134,7 +132,6 @@ def check_5ema_signals(df):
             remaining.append(sig)
         active_signals = remaining
 
-        # 2. આગલી કેન્ડલ 5 EMA ની નીચે હોય (No-Touch) અને નવી કેન્ડલ તેનો High તોડે
         if (prev_h < prev_e) and (h > prev_h):
             sig_time = prev_ts.strftime("%d-%b %H:%M")
             if not any(s["signal_time"] == sig_time for s in active_signals):
@@ -149,8 +146,6 @@ def check_5ema_signals(df):
                 })
 
     return active_signals
-
-
 
 def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     stock_results = []
