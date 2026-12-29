@@ -132,7 +132,7 @@ def check_5ema_signals(df):
         active_signals = remaining
 
         # 2. નવો No-Touch 5m બ્રેકઆઉટ બને તો લિસ્ટમાં ઉમેરવો (જૂનો લોક રહેશે)
-        if prev_h < prev_e:
+        if prev_h <= (prev_e * 1.0005):
             if ll is None or prev_l < ll:
                 ll = prev_l
                 ll_time = prev_ts.strftime("%d-%b %H:%M")
