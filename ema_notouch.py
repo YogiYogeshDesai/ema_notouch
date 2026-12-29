@@ -109,8 +109,6 @@ def check_5ema_signals(df):
     latest_available_date = df["timestamp"].iloc[-1].date()
 
     active_signals = []
-    box = None
-    wave_done = False
 
     for i in range(1, len(df)):
         h = df["high"].iloc[i]
@@ -119,58 +117,38 @@ def check_5ema_signals(df):
 
         prev_h = df["high"].iloc[i - 1]
         prev_l = df["low"].iloc[i - 1]
-        prev_c = df["close"].iloc[i - 1]
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
 
         if prev_ts.date() != latest_available_date:
             continue
 
-        # 1. જો એક્ટિવ બોક્સનો Low (લીલી લાઈન) તૂટે તો તે સિગ્નલ દૂર કરો
+        # 1. બ્રેકઆઉટ પછીની આગલી 5 કેન્ડલમાં (i <= entry_idx + 5) જો Low તૂટે તો સિગ્નલ રિમૂવ કરો
         remaining = []
         for sig in active_signals:
-            if i > sig["entry_idx"] and l < sig["protected_low"]:
+            candles_since_breakout = i - sig["entry_idx"]
+            if 1 <= candles_since_breakout <= 5 and l < sig["protected_low"]:
                 continue
+
             if l <= e <= h:
                 sig["ever_touched"] = True
+
             remaining.append(sig)
         active_signals = remaining
 
-        # 2. જ્યારે કેન્ડલ 5 EMA ની ઉપર ક્લોઝ થાય ત્યારે જ નવી વેવ શરૂ થાય (ચાર્ટ મુજબ)
-        if prev_c > prev_e:
-            wave_done = False
-            box = None
-
-        # 3. No-Touch કેન્ડલ (જ્યારે કેન્ડલ 5 EMA ની નીચે હોય અને આ વેવમાં હજુ બ્રેકઆઉટ ન થયું હોય)
-        is_notouch = (prev_h <= prev_e * 1.0005) and (prev_c < prev_e)
-
-        if is_notouch and not wave_done:
-            if box is None:
-                # ચાર્ટ મુજબ: પહેલી No-Touch કેન્ડલનો High (જાંબલી લાઈન) ફિક્સ રહેશે
-                box = {
-                    "high": prev_h,
-                    "low": prev_l,
-                    "time": prev_ts.strftime("%d-%b %H:%M")
-                }
-            else:
-                # જો નીચે નવો Low બને તો લીલી લાઈન અને સમય અપડેટ થાય, પણ જાંબલી લાઈન (High) એ જ રહે
-                if prev_l < box["low"]:
-                    box["low"] = prev_l
-                    box["time"] = prev_ts.strftime("%d-%b %H:%M")
-
-        # 4. જાંબલી લાઈન (box["high"]) તૂટે ત્યારે બ્રેકઆઉટ સિગ્નલ બને અને આ વેવ લોક થાય
-        if box is not None and not wave_done and h > box["high"]:
-            touched_now = (l <= e <= h)
-            active_signals.append({
-                "signal_time": box["time"],
-                "breakout_level": round(box["high"], 2),
-                "protected_low": box["low"],
-                "entry_idx": i,
-                "ema5": round(e, 2),
-                "ever_touched": touched_now
-            })
-            wave_done = True
-            box = None
+        # 2. આગલી કેન્ડલ 5 EMA ની નીચે (No-Touch) હોય અને નવી કેન્ડલ તેનો High તોડે
+        if (prev_h < prev_e) and (h > prev_h):
+            sig_time = prev_ts.strftime("%d-%b %H:%M")
+            if not any(s["signal_time"] == sig_time for s in active_signals):
+                touched_now = (l <= e <= h)
+                active_signals.append({
+                    "signal_time": sig_time,
+                    "breakout_level": round(prev_h, 2),
+                    "protected_low": prev_l,
+                    "entry_idx": i,
+                    "ema5": round(e, 2),
+                    "ever_touched": touched_now
+                })
 
     return active_signals
 
