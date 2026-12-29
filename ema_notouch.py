@@ -104,51 +104,74 @@ def fetch_5m_candles(instrument_key, access_token):
 
 def check_5ema_signals(df):
     df = df.copy()
-    # બ્લુ લાઈન (5 EMA Close)
     df["ema5"] = df["close"].ewm(span=5, adjust=False).mean()
     latest_available_date = df["timestamp"].iloc[-1].date()
 
-    active_signals = []
+    first_candle_sig = None
+    latest_notouch_sig = None
 
     for i in range(1, len(df)):
         h = df["high"].iloc[i]
         l = df["low"].iloc[i]
         e = df["ema5"].iloc[i]
 
+        prev_o = df["open"].iloc[i - 1]
         prev_h = df["high"].iloc[i - 1]
         prev_l = df["low"].iloc[i - 1]
+        prev_c = df["close"].iloc[i - 1]
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
 
         if prev_ts.date() != latest_available_date:
             continue
 
-        # 1. બ્રેકઆઉટ પછી જો તે કેન્ડલનો Low (લીલી લાઈન) તૂટે તો સિગ્નલ રિમૂવ કરો
-        remaining = []
-        for sig in active_signals:
-            if i > sig["entry_idx"] and l < sig["protected_low"]:
-                continue
-            if l <= e <= h:
-                sig["ever_touched"] = True
-            remaining.append(sig)
-        active_signals = remaining
+        # 1. જો એક્ટિવ સિગ્નલનો Low તૂટે તો તેને દૂર કરો
+        if first_candle_sig is not None:
+            if i > first_candle_sig["entry_idx"] and l < first_candle_sig["protected_low"]:
+                first_candle_sig = None
+            elif l <= e <= h:
+                first_candle_sig["ever_touched"] = True
 
-        # 2. એકદમ કડક No-Touch: આગલી કેન્ડલનો High બ્લુ લાઈન (5 EMA) ની નીચે હોય (prev_h < prev_e)
-        # અને ચાલુ કેન્ડલ તેનો High તોડે (h > prev_h)
-        if (prev_h < prev_e) and (h > prev_h):
-            sig_time = prev_ts.strftime("%d-%b %H:%M")
-            if not any(s["signal_time"] == sig_time for s in active_signals):
-                touched_now = (l <= e <= h)
-                active_signals.append({
-                    "signal_time": sig_time,
+        if latest_notouch_sig is not None:
+            if i > latest_notouch_sig["entry_idx"] and l < latest_notouch_sig["protected_low"]:
+                latest_notouch_sig = None
+            elif l <= e <= h:
+                latest_notouch_sig["ever_touched"] = True
+
+        # 2. સવારની 09:15 કેન્ડલ (જો 5 EMA ની નીચે ક્લોઝ થઈ હોય)
+        if prev_ts.hour == 9 and prev_ts.minute == 15:
+            if prev_c < prev_e:
+                first_candle_sig = {
+                    "signal_time": prev_ts.strftime("%d-%b %H:%M"),
                     "breakout_level": round(prev_h, 2),
                     "protected_low": prev_l,
-                    "entry_idx": i,
-                    "ema5": round(e, 2),
-                    "ever_touched": touched_now
-                })
+                    "entry_idx": i - 1,
+                    "ema5": round(prev_e, 2),
+                    "ever_touched": (prev_l <= prev_e <= prev_h)
+                }
 
-    return active_signals
+        # 3. No-Touch કેન્ડલ (આગલી કેન્ડલ 5 EMA ની નીચે હોય અને નવી કેન્ડલ તેનો High તોડે)
+        if (prev_h < prev_e) and (h > prev_h):
+            sig_time = prev_ts.strftime("%d-%b %H:%M")
+            touched_now = (l <= e <= h)
+            latest_notouch_sig = {
+                "signal_time": sig_time,
+                "breakout_level": round(prev_h, 2),
+                "protected_low": prev_l,
+                "entry_idx": i,
+                "ema5": round(e, 2),
+                "ever_touched": touched_now
+            }
+
+    results = []
+    if latest_notouch_sig is not None:
+        results.append(latest_notouch_sig)
+    if first_candle_sig is not None:
+        # જો બંને સમય અલગ હોય તો 09:15 પણ ઉમેરો
+        if not any(s["signal_time"] == first_candle_sig["signal_time"] for s in results):
+            results.append(first_candle_sig)
+
+    return results
 
 def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     stock_results = []
@@ -240,6 +263,7 @@ def run_scanner():
 
     out_ws.clear()
     out_ws.update(rows, "A1")
+
     print(f"Updated {len(rows) - 1} signals (Top Untouched: {len(untouched)}) at {scan_time}")
 
 if __name__ == "__main__":
