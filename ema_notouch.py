@@ -76,11 +76,15 @@ def fetch_5m_candles(instrument_key, access_token):
     candles = []
     if r_hist.status_code == 200:
         candles.extend(r_hist.json().get("data", {}).get("candles", []))
+    else:
+        print(f"Hist Error {r_hist.status_code}: {r_hist.text[:120]}")
 
     intra_url = f"{base_api}/intraday/{encoded_key}/5minute"
     r_intra = requests.get(intra_url, headers=headers, timeout=15)
     if r_intra.status_code == 200:
         candles.extend(r_intra.json().get("data", {}).get("candles", []))
+    else:
+        print(f"Intra Error {r_intra.status_code}: {r_intra.text[:120]}")
 
     if not candles:
         return pd.DataFrame()
@@ -89,6 +93,7 @@ def fetch_5m_candles(instrument_key, access_token):
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
     return df
+
 
 def calc_ema_notouch(df, length):
     ema_series = df["close"].ewm(span=length, adjust=False).mean()
@@ -177,7 +182,9 @@ def run_scanner():
     inst_map = get_upstox_instruments()
 
     symbols = filter_stocks_above_1000(symbols, inst_map, access_token)
-    print(f"Total stocks above Rs. 1000: {len(symbols)}")
+    symbols = symbols[:10]
+    print(f"Testing with {len(symbols)} stocks")
+
 
     try:
         out_ws = sheet.worksheet(OUTPUT_TAB)
