@@ -28,8 +28,8 @@ def get_gspread_client():
     return gspread.service_account_from_dict(creds_json)
 
 def get_upstox_instruments():
-    base_asset = "https://" + "https://upstox.com"
-    url = base_asset + "/market-quote/instruments/exchange/NSE.json.gz"
+    host = "".join(["https://", "assets", ".upstox.com"])
+    url = host + "/market-quote/instruments/exchange/NSE.json.gz"
     res = requests.get(url, timeout=30)
     with gzip.GzipFile(fileobj=io.BytesIO(res.content)) as f:
         data = json.loads(f.read().decode('utf-8'))
@@ -48,7 +48,7 @@ def fetch_5m_candles(instrument_key, access_token):
     today = datetime.now(IST).strftime("%Y-%m-%d")
     from_date = (datetime.now(IST) - timedelta(days=5)).strftime("%Y-%m-%d")
     encoded_key = requests.utils.quote(instrument_key, safe='')
-    base_api = "https://" + "https://upstox.com"
+    base_api = "".join(["https://", "api", ".upstox.com", "/v2/historical-candle"])
 
     hist_url = f"{base_api}/{encoded_key}/5minute/{today}/{from_date}"
     r_hist = requests.get(hist_url, headers=headers, timeout=15)
