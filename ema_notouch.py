@@ -38,14 +38,14 @@ def get_upstox_instruments():
             inst_map[item.get("trading_symbol")] = item.get("instrument_key")
     return inst_map
 
-def filter_stocks_price_vol(symbols, inst_map, access_token):
+def filter_stocks_above_1000(symbols, inst_map, access_token):
     headers = {
         "Accept": "application/json",
         "Authorization": f"Bearer {access_token}"
     }
-    quote_url = "".join(["https://", "api", ".upstox.com", "/v2/market-quote/quotes"])
+    quote_url = "".join(["https://", "api", ".upstox.com", "/v2/market-quote/ltp"])
     valid_keys = [inst_map[s] for s in symbols if s in inst_map]
-    filtered_stocks = {}
+    above_1000_symbols = []
     rev_map = {v: k for k, v in inst_map.items()}
 
     for i in range(0, len(valid_keys), 500):
@@ -56,12 +56,10 @@ def filter_stocks_price_vol(symbols, inst_map, access_token):
             data = res.json().get("data", {})
             for _, info in data.items():
                 ltp = info.get("last_price", 0)
-                vol = info.get("volume", 0)
                 token_key = info.get("instrument_token")
-                if ltp and (500 < ltp < 10000) and (vol > 100000) and token_key in rev_map:
-                    sym_name = rev_map[token_key]
-                    filtered_stocks[sym_name] = int(vol)
-    return filtered_stocks
+                if ltp and ltp > 1000 and token_key in rev_map:
+                    above_1000_symbols.append(rev_map[token_key])
+    return above_1000_symbols
 
 def fetch_5m_candles(instrument_key, access_token):
     headers = {
@@ -91,7 +89,7 @@ def fetch_5m_candles(instrument_key, access_token):
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").set_index("timestamp")
 
-    df_5m = df.resample("5min").agg({
+    df_5m = df.resample("5min", origin="start_day", offset="15min").agg({
         "open": "first",
         "high": "max",
         "low": "min",
@@ -100,7 +98,6 @@ def fetch_5m_candles(instrument_key, access_token):
     }).dropna().reset_index()
 
     return df_5m
-
 def check_5ema_signal(df):
     df = df.copy()
     df["ema5"] = df["close"].ewm(span=5, adjust=False).mean()
