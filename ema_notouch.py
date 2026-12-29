@@ -105,8 +105,6 @@ def fetch_5m_candles(instrument_key, access_token):
 def check_5ema_signals(df):
     df = df.copy()
     df["ema5"] = df["close"].ewm(span=5, adjust=False).mean()
-    
-    # જો આજનો ડેટા API માં ઉપલબ્ધ ન હોય તો ડેટામાં રહેલા છેલ્લા ટ્રેડિંગ દિવસની તારીખ લો
     latest_available_date = df["timestamp"].iloc[-1].date()
 
     active_signals = []
@@ -119,12 +117,14 @@ def check_5ema_signals(df):
 
         prev_h = df["high"].iloc[i - 1]
         prev_l = df["low"].iloc[i - 1]
+        prev_c = df["close"].iloc[i - 1]
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
 
         if prev_ts.date() != latest_available_date:
             continue
 
+        # 1. જો એક્ટિવ સિગ્નલનો Low (લીલી લાઈન) તૂટે તો જ સિગ્નલ દૂર કરો
         remaining = []
         for sig in active_signals:
             if i > sig["entry_idx"] and l < sig["protected_low"]:
@@ -134,14 +134,27 @@ def check_5ema_signals(df):
             remaining.append(sig)
         active_signals = remaining
 
-        if prev_h < prev_e:
-            if alert_candle is None or prev_l < alert_candle["low"]:
+        # 2. ચાર્ટ મુજબ: કેન્ડલનો High 5 EMA ની નીચે હોય (અથવા 0.05% ની નજીક) અને Close નીચે હોય
+        is_notouch = (prev_h <= prev_e * 1.0005) and (prev_c < prev_e)
+
+        if not is_notouch:
+            alert_candle = None
+        else:
+            if alert_candle is None:
                 alert_candle = {
                     "high": prev_h,
                     "low": prev_l,
                     "time": prev_ts.strftime("%d-%b %H:%M")
                 }
+            else:
+                # ચાર્ટની જેમ: જાંબલી લાઈન નીચે શિફ્ટ થાય અને લીલી લાઈન સૌથી નીચે રહે
+                if prev_h < alert_candle["high"]:
+                    alert_candle["high"] = prev_h
+                    alert_candle["time"] = prev_ts.strftime("%d-%b %H:%M")
+                if prev_l < alert_candle["low"]:
+                    alert_candle["low"] = prev_l
 
+        # 3. જાંબલી લાઈન (Breakout High) તૂટે ત્યારે સિગ્નલ એક્ટિવ કરો
         if alert_candle is not None and h > alert_candle["high"]:
             if not any(s["signal_time"] == alert_candle["time"] for s in active_signals):
                 touched_now = (l <= e <= h)
