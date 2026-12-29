@@ -91,7 +91,8 @@ def fetch_5m_candles(instrument_key, access_token):
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").set_index("timestamp")
 
-    df_5m = df.resample("5min", origin="start").agg({
+    # TradingView મુજબ 09:15, 09:20, 09:25 કેન્ડલ બનાવવા માટે offset="15min"
+    df_5m = df.resample("5min", offset="15min").agg({
         "open": "first",
         "high": "max",
         "low": "min",
@@ -104,7 +105,9 @@ def fetch_5m_candles(instrument_key, access_token):
 def check_5ema_signals(df):
     df = df.copy()
     df["ema5"] = df["close"].ewm(span=5, adjust=False).mean()
-    today_date = datetime.now(IST).date()
+    
+    # જો આજનો ડેટા API માં ઉપલબ્ધ ન હોય તો ડેટામાં રહેલા છેલ્લા ટ્રેડિંગ દિવસની તારીખ લો
+    latest_available_date = df["timestamp"].iloc[-1].date()
 
     active_signals = []
     alert_candle = None
@@ -119,7 +122,7 @@ def check_5ema_signals(df):
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
 
-        if prev_ts.date() != today_date:
+        if prev_ts.date() != latest_available_date:
             continue
 
         remaining = []
