@@ -113,16 +113,16 @@ def check_5ema_signal(df):
         h = df["high"].iloc[i]
         l = df["low"].iloc[i]
         e = df["ema5"].iloc[i]
-        ts = df["timestamp"].iloc[i]
 
         prev_h = df["high"].iloc[i - 1]
         prev_e = df["ema5"].iloc[i - 1]
+        prev_ts = df["timestamp"].iloc[i - 1]
 
-        # 1. નવું No-Touch 5m બ્રેકઆઉટ બને તો તરત નવો સમય અને ફ્રેશ સ્ટેટસ સેટ કરવું
+        # 1. આગલી કેન્ડલ 5 EMA ની નીચે No-Touch હોય અને વર્તમાન કેન્ડલ તેનો High તોડે
         if (prev_h < prev_e) and (h > prev_h):
             touched_now = (l <= e <= h)
             active_signal = {
-                "signal_time": ts.strftime("%d-%b %H:%M"),
+                "signal_time": prev_ts.strftime("%d-%b %H:%M"),
                 "breakout_level": round(prev_h, 2),
                 "ema5": round(e, 2),
                 "ever_touched": touched_now
@@ -131,7 +131,7 @@ def check_5ema_signal(df):
             touch_low = l if touched_now else None
             continue
 
-        # 2. સિગ્નલ બન્યા પછી 5 EMA ટચ થાય અને 3 કેન્ડલમાં Low તૂટે તો રિમૂવ
+        # 2. 5 EMA ટચ થયા પછી 3 કેન્ડલમાં Low તૂટે તો રિમૂવ
         if active_signal is not None:
             if l <= e <= h:
                 active_signal["ever_touched"] = True
@@ -149,6 +149,7 @@ def check_5ema_signal(df):
                     touch_low = None
 
     return active_signal
+
 
 
 def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
