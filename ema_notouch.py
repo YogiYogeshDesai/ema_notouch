@@ -116,20 +116,19 @@ def check_5ema_signal(df):
         h = df["high"].iloc[i]
         l = df["low"].iloc[i]
         e = df["ema5"].iloc[i]
-        ts = df["timestamp"].iloc[i]
 
         prev_h = df["high"].iloc[i - 1]
         prev_l = df["low"].iloc[i - 1]
         prev_e = df["ema5"].iloc[i - 1]
         prev_ts = df["timestamp"].iloc[i - 1]
 
-        # આગલી કેન્ડલ 5 EMA ની નીચે No-Touch હોય તો સૌથી નીચા Low (ll) નો સમય સાચવવો
+        # 1. જો આગલી કેન્ડલ 5 EMA ની નીચે No-Touch હોય તો સૌથી નીચા Low (11:40) નો સમય સાચવવો
         if prev_h < prev_e:
             if ll is None or prev_l < ll:
                 ll = prev_l
                 ll_time = prev_ts.strftime("%d-%b %H:%M")
 
-            # 1. એન્ટ્રી શરત: નવી 5m કેન્ડલ આગલી કેન્ડલનો High તોડે
+            # નવી 5m કેન્ડલ આગલી કેન્ડલનો High તોડે ત્યારે એન્ટ્રી
             if h > prev_h:
                 touched_now = (l <= e <= h)
                 active_signal = {
@@ -143,7 +142,8 @@ def check_5ema_signal(df):
                 ll = None
                 ll_time = None
                 continue
-        else:
+        elif prev_l > prev_e:
+            # ફક્ત જ્યારે કેન્ડલ 5 EMA ની સંપૂર્ણ ઉપર જતી રહે ત્યારે જ જૂનો ll_time ભૂંસવો
             ll = None
             ll_time = None
 
@@ -165,6 +165,7 @@ def check_5ema_signal(df):
                     touch_low = None
 
     return active_signal
+
 
 
 
