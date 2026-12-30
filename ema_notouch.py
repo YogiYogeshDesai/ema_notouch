@@ -20,6 +20,9 @@ SCREENER_SHEET_ID = "1KPjTSFWFK8HMvQuEKgMecGvGHWAYUPyM4rudv7eradQ"
 MASTER_TAB = "Master_Data"
 OUTPUT_TAB = "EMA_NoTouch_Data"
 
+# ચાર્ટ મુજબ ટાઇમફ્રેમ ("5min" અથવા "15min")
+TIMEFRAME = "5min"
+
 def get_gspread_client():
     creds_json = json.loads(os.environ["GCP_CREDENTIALS"])
     return gspread.service_account_from_dict(creds_json)
@@ -63,13 +66,13 @@ def filter_stocks_price_vol(symbols, inst_map, access_token):
                     filtered_stocks[sym_name] = int(vol)
     return filtered_stocks
 
-def fetch_15m_candles(instrument_key, access_token):
+def fetch_candles(instrument_key, access_token):
     headers = {
         "Accept": "application/json",
         "Authorization": f"Bearer {access_token}"
     }
     today = datetime.now(IST).strftime("%Y-%m-%d")
-    from_date = (datetime.now(IST) - timedelta(days=15)).strftime("%Y-%m-%d")
+    from_date = (datetime.now(IST) - timedelta(days=10)).strftime("%Y-%m-%d")
     encoded_key = requests.utils.quote(instrument_key, safe='')
     base_api = "".join(["https://", "api", ".upstox.com", "/v2/historical-candle"])
 
@@ -91,8 +94,7 @@ def fetch_15m_candles(instrument_key, access_token):
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").set_index("timestamp")
 
-    # TradingView મુજબ 09:15, 09:30, 09:45 કેન્ડલ બનાવવા માટે 15min resample
-    df_15m = df.resample("15min", offset="15min").agg({
+    df_tf = df.resample(TIMEFRAME, offset="15min").agg({
         "open": "first",
         "high": "max",
         "low": "min",
@@ -100,58 +102,77 @@ def fetch_15m_candles(instrument_key, access_token):
         "volume": "sum"
     }).dropna().reset_index()
 
-    return df_15m
+    return df_tf
 
-def check_5ema_signals(df):
+def check_pinescript_5ema_green(df):
+    """
+    તમારા Pine Script (03.03.26 FINAL Boxes + EMA CROSS) ના
+    5 EMA GREEN (Buy Side) નું 100% સેમ-ટુ-સેમ લોજિક
+    """
     df = df.copy()
     df["ema5"] = df["close"].ewm(span=5, adjust=False).mean()
-    latest_available_date = df["timestamp"].iloc[-1].date()
+    latest_date = df["timestamp"].iloc[-1].date()
 
-    active_signals = []
+    ll5 = None
+    ll5High = None
+    ll5Time = None
 
-    for i in range(1, len(df)):
+    green5Price = None
+    green5High = None
+    green5Time = None
+    ever_touched = False
+
+    for i in range(len(df)):
+        ts = df["timestamp"].iloc[i]
         h = df["high"].iloc[i]
         l = df["low"].iloc[i]
         e = df["ema5"].iloc[i]
 
-        prev_h = df["high"].iloc[i - 1]
-        prev_l = df["low"].iloc[i - 1]
-        prev_e = df["ema5"].iloc[i - 1]
-        prev_ts = df["timestamp"].iloc[i - 1]
+        # 1. Pine Script: if not na(green5Price) and low < green5Price -> delete line
+        if green5Price is not None:
+            if l < green5Price:
+                green5Price = None
+                green5High = None
+                green5Time = None
+                ever_touched = False
+            elif l <= e <= h:
+                ever_touched = True
 
-        if prev_ts.date() != latest_available_date:
-            continue
+        # 2. Pine Script: below5 = high < ema5 and noTouch5
+        below5 = h < e
 
-        # 1. બ્રેકઆઉટ પછી જો Low તૂટે તો સિગ્નલ દૂર કરો
-        remaining = []
-        for sig in active_signals:
-            if i > sig["entry_idx"] and l < sig["protected_low"]:
-                continue
-            if l <= e <= h:
-                sig["ever_touched"] = True
-            remaining.append(sig)
-        active_signals = remaining
+        if below5:
+            if ll5 is None or l < ll5:
+                ll5 = l
+                ll5High = h
+                ll5Time = ts.strftime("%d-%b %H:%M")
+        elif ll5 is not None:
+            # Pine Script: else if not na(ll5) -> જાંબલી/લીલી લાઈન એક્ટિવ થાય છે
+            green5Price = ll5
+            green5High = ll5High
+            green5Time = ll5Time
+            ever_touched = (l <= e <= h)
+            ll5 = None
+            ll5High = None
+            ll5Time = None
 
-        # 2. આગલી 15-મિનિટ કેન્ડલ 5 EMA ની નીચે હોય (No-Touch) અને નવી કેન્ડલ તેનો High તોડે
-        if (prev_h < prev_e) and (h > prev_h):
-            sig_time = prev_ts.strftime("%d-%b %H:%M")
-            if not any(s["signal_time"] == sig_time for s in active_signals):
-                touched_now = (l <= e <= h)
-                active_signals.append({
-                    "signal_time": sig_time,
-                    "breakout_level": round(prev_h, 2),
-                    "protected_low": prev_l,
-                    "entry_idx": i,
-                    "ema5": round(e, 2),
-                    "ever_touched": touched_now
-                })
+    # ફક્ત આજના (છેલ્લા ટ્રેડિંગ દિવસના) એક્ટિવ સિગ્નલ જ બતાવો
+    if green5Price is not None and green5Time is not None:
+        today_prefix = latest_date.strftime("%d-%b")
+        if green5Time.startswith(today_prefix):
+            return [{
+                "signal_time": green5Time,
+                "breakout_level": round(green5High, 2),
+                "protected_low": round(green5Price, 2),
+                "ever_touched": ever_touched
+            }]
 
-    return active_signals
+    return []
 
 def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     stock_results = []
     try:
-        df = fetch_15m_candles(inst_key, access_token)
+        df = fetch_candles(inst_key, access_token)
         if df.empty or len(df) < 15:
             return stock_results
 
@@ -162,7 +183,7 @@ def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
         if final_vol <= 100000:
             return stock_results
 
-        signals = check_5ema_signals(df)
+        signals = check_pinescript_5ema_green(df)
         if signals:
             ltp = round(df["close"].iloc[-1], 2)
             live_ema5 = round(df["close"].ewm(span=5, adjust=False).mean().iloc[-1], 2)
@@ -212,7 +233,7 @@ def run_scanner():
     inst_map = get_upstox_instruments()
 
     filtered_map = filter_stocks_price_vol(symbols, inst_map, access_token)
-    print(f"Scanning {len(filtered_map)} stocks on 15m (Price 500-10000)...")
+    print(f"Scanning {len(filtered_map)} stocks on {TIMEFRAME} (Price 500-10000)...")
 
     try:
         out_ws = sheet.worksheet(OUTPUT_TAB)
