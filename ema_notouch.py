@@ -71,8 +71,9 @@ def fetch_candles(instrument_key, access_token):
         "Accept": "application/json",
         "Authorization": f"Bearer {access_token}"
     }
-    today = datetime.now(IST).strftime("%Y-%m-%d")
-    from_date = (datetime.now(IST) - timedelta(days=30)).strftime("%Y-%m-%d")
+    now_ist = datetime.now(IST)
+    today = now_ist.strftime("%Y-%m-%d")
+    from_date = (now_ist - timedelta(days=30)).strftime("%Y-%m-%d")
     encoded_key = requests.utils.quote(instrument_key, safe='')
     base_api = "".join(["https://", "api", ".upstox.com", "/v2/historical-candle"])
 
@@ -102,10 +103,12 @@ def fetch_candles(instrument_key, access_token):
         "volume": "sum"
     }).dropna().reset_index()
 
-    return df_tf
-    if not df_tf.empty:
-    df_tf = df_tf.iloc[:-1]
+    market_open = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+    market_close = now_ist.replace(hour=15, minute=30, second=0, microsecond=0)
+    if (market_open <= now_ist < market_close) and not df_tf.empty:
+        df_tf = df_tf.iloc[:-1]
 
+    return df_tf
 
 def calc_tv_ema(series, length=5):
     sma = series.rolling(window=length, min_periods=length).mean()
