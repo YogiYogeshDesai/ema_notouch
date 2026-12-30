@@ -119,9 +119,10 @@ def check_pinescript_5ema_green(df):
         ts = df["timestamp"].iloc[i]
         h = df["high"].iloc[i]
         l = df["low"].iloc[i]
+        c = df["close"].iloc[i]
         e = df["ema5"].iloc[i]
 
-        # 1. ચાર્ટ પર રહેલી દરેક લીલી લાઈન ચેક કરો: જો Low તૂટે તો તે લાઈન ડિલીટ કરો
+        # 1. જો કોઈ એક્ટિવ લીલી લાઈનનો Low તૂટે તો તેને ડિલીટ કરો
         remaining = []
         for line_obj in active_green_lines:
             if l < line_obj["protected_low"]:
@@ -131,8 +132,8 @@ def check_pinescript_5ema_green(df):
             remaining.append(line_obj)
         active_green_lines = remaining
 
-        # 2. Pine Script: below5 = high < ema5 (No-Touch)
-        below5 = h < e
+        # 2. 15m કેન્ડલમાં 5 EMA ની નીચે હોય (સહેજ અડવા માટે 0.05% છૂટ અને Close નીચે)
+        below5 = (h <= e * 1.0005) and (c < e)
 
         if below5:
             if ll5 is None or l < ll5:
@@ -140,7 +141,6 @@ def check_pinescript_5ema_green(df):
                 ll5High = h
                 ll5Time = ts.strftime("%d-%b %H:%M")
         elif ll5 is not None:
-            # દરેક નવી લીલી લાઈન લિસ્ટમાં ઉમેરાશે (સવારની લાઈન ભૂંસાશે નહીં!)
             active_green_lines.append({
                 "signal_time": ll5Time,
                 "breakout_level": round(ll5High, 2),
@@ -150,6 +150,15 @@ def check_pinescript_5ema_green(df):
             ll5 = None
             ll5High = None
             ll5Time = None
+
+    # જો છેલ્લે કોઈ વેવ ચાલુ રહી ગઈ હોય તો તેને પણ ઉમેરો
+    if ll5 is not None:
+        active_green_lines.append({
+            "signal_time": ll5Time,
+            "breakout_level": round(ll5High, 2),
+            "protected_low": round(ll5, 2),
+            "ever_touched": False
+        })
 
     today_signals = [s for s in active_green_lines if s["signal_time"].startswith(today_prefix)]
     return today_signals
