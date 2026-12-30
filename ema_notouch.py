@@ -71,7 +71,8 @@ def fetch_candles(instrument_key, access_token):
         "Authorization": f"Bearer {access_token}"
     }
     today = datetime.now(IST).strftime("%Y-%m-%d")
-    from_date = (datetime.now(IST) - timedelta(days=15)).strftime("%Y-%m-%d")
+    # TradingView સાથે 5 EMA પરફેક્ટ મેચ થાય તે માટે 30 દિવસનો ડેટા
+    from_date = (datetime.now(IST) - timedelta(days=30)).strftime("%Y-%m-%d")
     encoded_key = requests.utils.quote(instrument_key, safe='')
     base_api = "".join(["https://", "api", ".upstox.com", "/v2/historical-candle"])
 
@@ -119,7 +120,6 @@ def check_pinescript_5ema_green(df):
         ts = df["timestamp"].iloc[i]
         h = df["high"].iloc[i]
         l = df["low"].iloc[i]
-        c = df["close"].iloc[i]
         e = df["ema5"].iloc[i]
 
         # 1. જો કોઈ એક્ટિવ લીલી લાઈનનો Low તૂટે તો તેને ડિલીટ કરો
@@ -132,8 +132,8 @@ def check_pinescript_5ema_green(df):
             remaining.append(line_obj)
         active_green_lines = remaining
 
-        # 2. 15m કેન્ડલમાં 5 EMA ની નીચે હોય (સહેજ અડવા માટે 0.05% છૂટ અને Close નીચે)
-        below5 = (h <= e * 1.0005) and (c < e)
+        # 2. TradingView Pine Script મુજબ (EMA ના 0.02% સુધીના સૂક્ષ્મ તફાવતને ધ્યાનમાં રાખીને)
+        below5 = h <= (e * 1.0002)
 
         if below5:
             if ll5 is None or l < ll5:
@@ -151,15 +151,6 @@ def check_pinescript_5ema_green(df):
             ll5High = None
             ll5Time = None
 
-    # જો છેલ્લે કોઈ વેવ ચાલુ રહી ગઈ હોય તો તેને પણ ઉમેરો
-    if ll5 is not None:
-        active_green_lines.append({
-            "signal_time": ll5Time,
-            "breakout_level": round(ll5High, 2),
-            "protected_low": round(ll5, 2),
-            "ever_touched": False
-        })
-
     today_signals = [s for s in active_green_lines if s["signal_time"].startswith(today_prefix)]
     return today_signals
 
@@ -174,7 +165,6 @@ def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
         candle_vol = int(df[df["timestamp"].dt.date == latest_date]["volume"].sum())
         final_vol = max(today_vol, candle_vol)
 
-        # વોલ્યુમ શરત 0 રાખી છે (Vol > 0)
         if final_vol <= 0:
             return stock_results
 
