@@ -1,8 +1,8 @@
 import os
-import time
 import io
 import gzip
 import json
+import time
 import requests
 import pandas as pd
 import gspread
@@ -10,7 +10,6 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 import pytz
 
-# ================= CONFIGURATION =================
 IST = pytz.timezone('Asia/Kolkata')
 
 TOKEN_SHEET_ID = "1kIKvEm7YGPdYwSH4aW6ozulQM0D1KwSjO9DNDz40jQY"
@@ -65,7 +64,6 @@ def filter_stocks_price_vol(symbols, inst_map, access_token):
                     sym_name = rev_map[token_key]
                     filtered_stocks[sym_name] = int(vol)
     return filtered_stocks
-
 def fetch_candles(instrument_key, access_token):
     headers = {
         "Accept": "application/json",
@@ -103,11 +101,6 @@ def fetch_candles(instrument_key, access_token):
         "volume": "sum"
     }).dropna().reset_index()
 
-    market_open = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
-    market_close = now_ist.replace(hour=15, minute=30, second=0, microsecond=0)
-    if (market_open <= now_ist < market_close) and not df_tf.empty:
-        df_tf = df_tf.iloc[:-1]
-
     return df_tf
 
 def calc_tv_ema(series, length=5):
@@ -119,10 +112,16 @@ def calc_tv_ema(series, length=5):
     for i in range(length, len(series)):
         ema.iloc[i] = alpha * series.iloc[i] + (1 - alpha) * ema.iloc[i - 1]
     return ema
+
 def check_pinescript_5ema_green(df):
     df = df.copy()
     df["ema5"] = calc_tv_ema(df["close"], 5)
     df = df.dropna(subset=["ema5"]).reset_index(drop=True)
+
+    now_ist = datetime.now(IST)
+    market_open = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+    market_close = now_ist.replace(hour=15, minute=30, second=0, microsecond=0)
+    is_market_live = (market_open <= now_ist < market_close)
 
     latest_date = df["timestamp"].iloc[-1].date()
     today_prefix = latest_date.strftime("%d-%b")
@@ -132,12 +131,15 @@ def check_pinescript_5ema_green(df):
     ll5Time = None
 
     active_green_lines = []
+    last_idx = len(df) - 1
 
     for i in range(len(df)):
         ts = df["timestamp"].iloc[i]
         h = round(float(df["high"].iloc[i]), 2)
         l = round(float(df["low"].iloc[i]), 2)
         e = round(float(df["ema5"].iloc[i]), 2)
+
+        is_unclosed = is_market_live and (i == last_idx)
 
         remaining = []
         for line_obj in active_green_lines:
@@ -147,6 +149,9 @@ def check_pinescript_5ema_green(df):
                 line_obj["ever_touched"] = True
             remaining.append(line_obj)
         active_green_lines = remaining
+
+        if is_unclosed:
+            continue
 
         is_valid_time = (ts.hour < 15) or (ts.hour == 15 and ts.minute == 0)
         below5 = (h < e)
@@ -180,7 +185,6 @@ def check_pinescript_5ema_green(df):
         final_signals.append(sig)
 
     return final_signals
-
 def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
     stock_results = []
     try:
@@ -213,9 +217,12 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
             ltp = round(float(df["close"].iloc[-1]), 2)
             live_ema5 = round(float(calc_tv_ema(df["close"], 5).iloc[-1]), 2)
             for sig in signals:
+                if sig["ever_touched"]:
+                    continue
+
                 is_untouched_upside = (not sig["ever_touched"]) and (ltp > live_ema5)
-                priority = 0 if is_untouched_upside else 1
-                touch_status = "UNTOUCHED_UPSIDE (TOP)" if is_untouched_upside else "TOUCHED_ACTIVE"
+                if not is_untouched_upside:
+                    continue
 
                 row_data = [
                     sym,
@@ -224,13 +231,13 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
                     prev_day_vol,
                     prev_day_high,
                     prev_day_low,
-                    touch_status,
+                    "UNTOUCHED_UPSIDE (TOP)",
                     sig["signal_time"],
                     sig["breakout_level"],
                     live_ema5,
                     scan_time
                 ]
-                stock_results.append((sig["signal_time"], priority, row_data))
+                stock_results.append((sig["signal_time"], 0, row_data))
     except Exception:
         pass
     return stock_results
@@ -288,6 +295,7 @@ def run_scanner():
 
     results.sort(key=lambda x: (x[0], x[1]))
     rows = [headers] + [r[2] for r in results]
+
     for attempt in range(5):
         try:
             out_ws.clear()
