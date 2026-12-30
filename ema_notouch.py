@@ -215,16 +215,12 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
         today_candle_vol = int(today_df["volume"].sum())
         display_vol = max(quote_vol, today_candle_vol)
 
-        if prev_day_vol <= 100000:
+        if prev_day_vol <= 25000:
             return stock_results
 
         prev_day_high = round(float(prev_day_df["high"].max()), 2)
         prev_day_low = round(float(prev_day_df["low"].min()), 2)
 
-        signals = check_pinescript_5ema_green(df)
-        if signals:
-            ltp = round(float(df["close"].iloc[-1]), 2)
-            live_ema5 = round(float(calc_tv_ema(df["close"], 5).iloc[-1]), 2)
         signals = check_pinescript_5ema_green(df)
         if signals:
             ltp = round(float(df["close"].iloc[-1]), 2)
@@ -248,7 +244,6 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
                     scan_time
                 ]
                 stock_results.append((sig["signal_time"], priority, row_data))
-
     except Exception:
         pass
     return stock_results
