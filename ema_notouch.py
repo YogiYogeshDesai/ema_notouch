@@ -1,4 +1,5 @@
 import os
+import time
 import io
 import gzip
 import json
@@ -281,10 +282,17 @@ def run_scanner():
 
     results.sort(key=lambda x: (x[0], x[1]))
     rows = [headers] + [r[2] for r in results]
-
-    out_ws.clear()
-    out_ws.update(rows, "A1")
-    print(f"Updated {len(rows) - 1} signals at {scan_time}")
+    for attempt in range(5):
+        try:
+            out_ws.clear()
+            out_ws.update(rows, "A1")
+            print(f"Updated {len(rows) - 1} signals at {scan_time}")
+            break
+        except gspread.exceptions.APIError as e:
+            if "429" in str(e) and attempt < 4:
+                time.sleep(15 * (attempt + 1))
+            else:
+                raise
 
 if __name__ == "__main__":
     run_scanner()
