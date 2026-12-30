@@ -133,7 +133,6 @@ def check_pinescript_5ema_green(df):
         l = df["low"].iloc[i]
         e = df["ema5"].iloc[i]
 
-        # 1. જો કોઈ એક્ટિવ લીલી લાઈનનો Low તૂટે તો તેને ડિલીટ કરો
         remaining = []
         for line_obj in active_green_lines:
             if l < line_obj["protected_low"]:
@@ -143,55 +142,60 @@ def check_pinescript_5ema_green(df):
             remaining.append(line_obj)
         active_green_lines = remaining
 
-        # 2. PARAS (09:30) અને CARBORUNIV (12:15) જેવા સૂક્ષ્મ તફાવત માટે 0.05% છૂટ
+        is_valid_time = (ts.hour < 15) or (ts.hour == 15 and ts.minute == 0)
         below5 = h <= (e * 1.0005)
 
-        if below5:
+        if below5 and is_valid_time:
             if ll5 is None or l < ll5:
                 ll5 = l
                 ll5High = h
                 ll5Time = ts.strftime("%d-%b %H:%M")
         elif ll5 is not None:
-            active_green_lines.append({
-                "signal_time": ll5Time,
-                "breakout_level": round(ll5High, 2),
-                "protected_low": round(ll5, 2),
-                "ever_touched": (l <= e <= h)
-            })
+            if h > ll5High or h >= e:
+                active_green_lines.append({
+                    "signal_time": ll5Time,
+                    "breakout_level": round(ll5High, 2),
+                    "protected_low": round(ll5, 2),
+                    "ever_touched": (l <= e <= h)
+                })
             ll5 = None
             ll5High = None
             ll5Time = None
 
-    # જો છેલ્લે કોઈ વેવ ચાલુ હોય તો તેને પણ ઉમેરો જેથી સ્ટોક ગાયબ ન થાય
-    if ll5 is not None:
-        active_green_lines.append({
-            "signal_time": ll5Time,
-            "breakout_level": round(ll5High, 2),
-            "protected_low": round(ll5, 2),
-            "ever_touched": False
-        })
-
     today_signals = [s for s in active_green_lines if s["signal_time"].startswith(today_prefix)]
     return today_signals
 
-def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
+def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
     stock_results = []
     try:
         df = fetch_candles(inst_key, access_token)
         if df.empty or len(df) < 15:
             return stock_results
 
-        latest_date = df["timestamp"].iloc[-1].date()
-        candle_vol = int(df[df["timestamp"].dt.date == latest_date]["volume"].sum())
-        final_vol = max(today_vol, candle_vol)
-
-        if final_vol <= 0:
+        unique_dates = sorted(df["timestamp"].dt.date.unique())
+        if len(unique_dates) < 2:
             return stock_results
+
+        latest_date = unique_dates[-1]
+        prev_date = unique_dates[-2]
+
+        prev_day_df = df[df["timestamp"].dt.date == prev_date]
+        today_df = df[df["timestamp"].dt.date == latest_date]
+
+        prev_day_vol = int(prev_day_df["volume"].sum())
+        today_candle_vol = int(today_df["volume"].sum())
+        display_vol = max(quote_vol, today_candle_vol)
+
+        if prev_day_vol <= 100000:
+            return stock_results
+
+        prev_day_high = round(float(prev_day_df["high"].max()), 2)
+        prev_day_low = round(float(prev_day_df["low"].min()), 2)
 
         signals = check_pinescript_5ema_green(df)
         if signals:
-            ltp = round(df["close"].iloc[-1], 2)
-            live_ema5 = round(calc_tv_ema(df["close"], 5).iloc[-1], 2)
+            ltp = round(float(df["close"].iloc[-1]), 2)
+            live_ema5 = round(float(calc_tv_ema(df["close"], 5).iloc[-1]), 2)
             for sig in signals:
                 is_untouched_upside = (not sig["ever_touched"]) and (ltp > live_ema5)
                 priority = 0 if is_untouched_upside else 1
@@ -200,14 +204,17 @@ def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
                 row_data = [
                     sym,
                     ltp,
-                    final_vol,
+                    display_vol,
+                    prev_day_vol,
+                    prev_day_high,
+                    prev_day_low,
                     touch_status,
                     sig["signal_time"],
                     sig["breakout_level"],
                     live_ema5,
                     scan_time
                 ]
-                stock_results.append((priority, sig["signal_time"], row_data))
+                stock_results.append((sig["signal_time"], priority, row_data))
     except Exception:
         pass
     return stock_results
@@ -238,15 +245,16 @@ def run_scanner():
     inst_map = get_upstox_instruments()
 
     filtered_map = filter_stocks_price_vol(symbols, inst_map, access_token)
-    print(f"Scanning {len(filtered_map)} stocks on {TIMEFRAME} (Price 500-10000 & Vol > 0)...")
+    print(f"Scanning {len(filtered_map)} stocks on {TIMEFRAME} (Price 500-10000 & Prev Vol > 1L)...")
 
     try:
         out_ws = sheet.worksheet(OUTPUT_TAB)
     except gspread.WorksheetNotFound:
-        out_ws = sheet.add_worksheet(title=OUTPUT_TAB, rows=500, cols=10)
+        out_ws = sheet.add_worksheet(title=OUTPUT_TAB, rows=500, cols=15)
 
     headers = [
-        "Symbol", "LTP", "Today_Volume", "Status",
+        "Symbol", "LTP", "Today_Volume", "Prev_Day_Volume",
+        "Prev_Day_High", "Prev_Day_Low", "Status",
         "NoTouch_Breakout_Time", "Breakout_High", "Current_5EMA", "Last_Updated"
     ]
     results = []
@@ -262,17 +270,12 @@ def run_scanner():
             if res:
                 results.extend(res)
 
-    untouched = [r for r in results if r[0] == 0]
-    touched = [r for r in results if r[0] == 1]
-
-    # જૂના સમય (09:15, 09:30...) સૌથી ઉપર (Top) આવે તે માટે reverse=False રાખ્યું છે
-    untouched.sort(key=lambda x: x[1], reverse=False)
-    touched.sort(key=lambda x: x[1], reverse=False)
-
-    rows = [headers] + [r[2] for r in untouched] + [r[2] for r in touched]
+    results.sort(key=lambda x: (x[0], x[1]))
+    rows = [headers] + [r[2] for r in results]
 
     out_ws.clear()
     out_ws.update(rows, "A1")
-    print(f"Updated {len(rows) - 1} signals (Top Untouched: {len(untouched)}) at {scan_time}")
+    print(f"Updated {len(rows) - 1} signals at {scan_time}")
+
 if __name__ == "__main__":
     run_scanner()
