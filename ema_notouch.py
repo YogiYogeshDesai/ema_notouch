@@ -129,10 +129,11 @@ def check_pinescript_5ema_green(df):
 
     for i in range(len(df)):
         ts = df["timestamp"].iloc[i]
-        h = df["high"].iloc[i]
-        l = df["low"].iloc[i]
-        e = df["ema5"].iloc[i]
+        h = round(float(df["high"].iloc[i]), 2)
+        l = round(float(df["low"].iloc[i]), 2)
+        e = round(float(df["ema5"].iloc[i]), 2)
 
+        # 1. જો કોઈ એક્ટિવ લીલી લાઈનનો Low તૂટે તો તેને ડિલીટ કરો
         remaining = []
         for line_obj in active_green_lines:
             if l < line_obj["protected_low"]:
@@ -142,8 +143,9 @@ def check_pinescript_5ema_green(df):
             remaining.append(line_obj)
         active_green_lines = remaining
 
+        # 2. 15:00 છેલ્લો સમય અને એકદમ કડક No-Touch (h < e) - કોઈ ખોટી છૂટ નહીં
         is_valid_time = (ts.hour < 15) or (ts.hour == 15 and ts.minute == 0)
-        below5 = h <= (e * 1.0005)
+        below5 = (h < e)
 
         if below5 and is_valid_time:
             if ll5 is None or l < ll5:
@@ -151,11 +153,12 @@ def check_pinescript_5ema_green(df):
                 ll5High = h
                 ll5Time = ts.strftime("%d-%b %H:%M")
         elif ll5 is not None:
-            if h > ll5High or h >= e:
+            # જ્યારે નવી કેન્ડલ પાછલા બોક્સનો High તોડે ત્યારે જ સિગ્નલ બને
+            if h > ll5High:
                 active_green_lines.append({
                     "signal_time": ll5Time,
-                    "breakout_level": round(ll5High, 2),
-                    "protected_low": round(ll5, 2),
+                    "breakout_level": ll5High,
+                    "protected_low": ll5,
                     "ever_touched": (l <= e <= h)
                 })
             ll5 = None
