@@ -106,21 +106,19 @@ def fetch_candles(instrument_key, access_token):
 
 def check_pinescript_5ema_green(df):
     """
-    તમારા Pine Script (03.03.26 FINAL Boxes + EMA CROSS) ના
-    5 EMA GREEN (Buy Side) નું 100% સેમ-ટુ-સેમ લોજિક
+    Pine Script line.new() મુજબ: ચાર્ટ પર જેટલી પણ લીલી લાઈનો (Green Lines)
+    બનેલી છે અને જેમનો Low હજુ તૂટ્યો નથી, તે બધી જ એક્ટિવ રહેશે!
     """
     df = df.copy()
     df["ema5"] = df["close"].ewm(span=5, adjust=False).mean()
     latest_date = df["timestamp"].iloc[-1].date()
+    today_prefix = latest_date.strftime("%d-%b")
 
     ll5 = None
     ll5High = None
     ll5Time = None
 
-    green5Price = None
-    green5High = None
-    green5Time = None
-    ever_touched = False
+    active_green_lines = []
 
     for i in range(len(df)):
         ts = df["timestamp"].iloc[i]
@@ -128,17 +126,17 @@ def check_pinescript_5ema_green(df):
         l = df["low"].iloc[i]
         e = df["ema5"].iloc[i]
 
-        # 1. Pine Script: if not na(green5Price) and low < green5Price -> delete line
-        if green5Price is not None:
-            if l < green5Price:
-                green5Price = None
-                green5High = None
-                green5Time = None
-                ever_touched = False
-            elif l <= e <= h:
-                ever_touched = True
+        # 1. ચાર્ટ પર રહેલી દરેક લીલી લાઈન ચેક કરો: જો Low તૂટે તો તે લાઈન ડિલીટ કરો
+        remaining = []
+        for line_obj in active_green_lines:
+            if l < line_obj["protected_low"]:
+                continue
+            if l <= e <= h:
+                line_obj["ever_touched"] = True
+            remaining.append(line_obj)
+        active_green_lines = remaining
 
-        # 2. Pine Script: below5 = high < ema5 and noTouch5
+        # 2. Pine Script: below5 = high < ema5 (No-Touch)
         below5 = h < e
 
         if below5:
@@ -147,27 +145,21 @@ def check_pinescript_5ema_green(df):
                 ll5High = h
                 ll5Time = ts.strftime("%d-%b %H:%M")
         elif ll5 is not None:
-            # Pine Script: else if not na(ll5) -> જાંબલી/લીલી લાઈન એક્ટિવ થાય છે
-            green5Price = ll5
-            green5High = ll5High
-            green5Time = ll5Time
-            ever_touched = (l <= e <= h)
+            # Pine Script: line.new() -> નવી લીલી લાઈન લિસ્ટમાં ઉમેરો (જૂની 09:15 ભૂંસાશે નહીં!)
+            active_green_lines.append({
+                "signal_time": ll5Time,
+                "breakout_level": round(ll5High, 2),
+                "protected_low": round(ll5, 2),
+                "ever_touched": (l <= e <= h)
+            })
             ll5 = None
             ll5High = None
             ll5Time = None
 
-    # ફક્ત આજના (છેલ્લા ટ્રેડિંગ દિવસના) એક્ટિવ સિગ્નલ જ બતાવો
-    if green5Price is not None and green5Time is not None:
-        today_prefix = latest_date.strftime("%d-%b")
-        if green5Time.startswith(today_prefix):
-            return [{
-                "signal_time": green5Time,
-                "breakout_level": round(green5High, 2),
-                "protected_low": round(green5Price, 2),
-                "ever_touched": ever_touched
-            }]
+    # ફક્ત આજના (છેલ્લા ટ્રેડિંગ દિવસના) એક્ટિવ સિગ્નલ જ રિટર્ન કરો
+    today_signals = [s for s in active_green_lines if s["signal_time"].startswith(today_prefix)]
+    return today_signals
 
-    return []
 
 def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     stock_results = []
