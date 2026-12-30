@@ -89,13 +89,13 @@ def fetch_candles(instrument_key, access_token):
     encoded_key = requests.utils.quote(instrument_key, safe='')
     base_api = "".join(["https://", "api", ".upstox.com", "/v2/historical-candle"])
 
-    hist_url = f"{base_api}/{encoded_key}/1minute/{today}/{from_date}"
+    hist_url = f"{base_api}/{encoded_key}/15minute/{today}/{from_date}"
     r_hist = requests.get(hist_url, headers=headers, timeout=15)
     candles = []
     if r_hist.status_code == 200:
         candles.extend(r_hist.json().get("data", {}).get("candles", []))
 
-    intra_url = f"{base_api}/intraday/{encoded_key}/1minute"
+    intra_url = f"{base_api}/intraday/{encoded_key}/15minute"
     r_intra = requests.get(intra_url, headers=headers, timeout=15)
     if r_intra.status_code == 200:
         candles.extend(r_intra.json().get("data", {}).get("candles", []))
@@ -105,17 +105,10 @@ def fetch_candles(instrument_key, access_token):
 
     df = pd.DataFrame(candles, columns=["timestamp", "open", "high", "low", "close", "volume", "oi"])
     df["timestamp"] = pd.to_datetime(df["timestamp"])
-    df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").set_index("timestamp")
+    df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
 
-    df_tf = df.resample(TIMEFRAME, offset="15min").agg({
-        "open": "first",
-        "high": "max",
-        "low": "min",
-        "close": "last",
-        "volume": "sum"
-    }).dropna().reset_index()
+    return df
 
-    return df_tf
 
 def calc_tv_ema(series, length=5):
     sma = series.rolling(window=length, min_periods=length).mean()
@@ -184,7 +177,7 @@ def check_pinescript_5ema_green(df):
             continue
 
         is_valid_time = (ts.hour < 15) or (ts.hour == 15 and ts.minute == 0)
-        below5 = (h < e)
+        below5 = (h <= round(e * 1.0005, 2))
 
         if below5 and is_valid_time:
             if ll5 is None or l < ll5:
@@ -219,6 +212,7 @@ def check_pinescript_5ema_green(df):
         final_signals.append(sig)
 
     return final_signals
+
 def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
     stock_results = []
     try:
