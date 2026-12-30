@@ -26,6 +26,16 @@ def get_gspread_client():
     creds_json = json.loads(os.environ["GCP_CREDENTIALS"])
     return gspread.service_account_from_dict(creds_json)
 
+def gspread_call(func, *args, **kwargs):
+    for attempt in range(5):
+        try:
+            return func(*args, **kwargs)
+        except gspread.exceptions.APIError as e:
+            if "429" in str(e) and attempt < 4:
+                time.sleep(15 * (attempt + 1))
+            else:
+                raise
+
 def get_upstox_instruments():
     host = "".join(["https://", "assets", ".upstox.com"])
     url = host + "/market-quote/instruments/exchange/NSE.json.gz"
@@ -64,6 +74,7 @@ def filter_stocks_price_vol(symbols, inst_map, access_token):
                     sym_name = rev_map[token_key]
                     filtered_stocks[sym_name] = int(vol)
     return filtered_stocks
+
 def fetch_candles(instrument_key, access_token):
     headers = {
         "Accept": "application/json",
@@ -129,6 +140,7 @@ def check_pinescript_5ema_green(df):
     ll5 = None
     ll5High = None
     ll5Time = None
+    ll5Idx = None
 
     active_green_lines = []
     last_idx = len(df) - 1
@@ -141,6 +153,7 @@ def check_pinescript_5ema_green(df):
             ll5 = None
             ll5High = None
             ll5Time = None
+            ll5Idx = None
         prev_bar_date = curr_bar_date
 
         h = round(float(df["high"].iloc[i]), 2)
@@ -158,6 +171,12 @@ def check_pinescript_5ema_green(df):
             remaining.append(line_obj)
         active_green_lines = remaining
 
+        if ll5 is not None and l < ll5:
+            ll5 = None
+            ll5High = None
+            ll5Time = None
+            ll5Idx = None
+
         if is_unclosed:
             continue
 
@@ -169,31 +188,34 @@ def check_pinescript_5ema_green(df):
                 ll5 = l
                 ll5High = h
                 ll5Time = ts.strftime("%d-%b %H:%M")
+                ll5Idx = i
         elif ll5 is not None:
             if h > ll5High:
                 active_green_lines.append({
                     "signal_time": ll5Time,
                     "breakout_level": ll5High,
                     "protected_low": ll5,
+                    "signal_idx": ll5Idx,
                     "entry_idx": i,
                     "ever_touched": False
                 })
             ll5 = None
             ll5High = None
             ll5Time = None
+            ll5Idx = None
 
     final_signals = []
     for sig in active_green_lines:
         if not sig["signal_time"].startswith(today_prefix):
             continue
-        post_df = df.iloc[sig["entry_idx"]:]
-        min_post_low = round(float(post_df["low"].min()), 2)
-        if min_post_low < sig["protected_low"]:
-            continue
+        check_df = df.iloc[sig["signal_idx"] + 1:]
+        if not check_df.empty:
+            min_subsequent_low = round(float(check_df["low"].min()), 2)
+            if min_subsequent_low < sig["protected_low"]:
+                continue
         final_signals.append(sig)
 
     return final_signals
-
 def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
     stock_results = []
     try:
@@ -226,6 +248,9 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
             ltp = round(float(df["close"].iloc[-1]), 2)
             live_ema5 = round(float(calc_tv_ema(df["close"], 5).iloc[-1]), 2)
             for sig in signals:
+                if ltp < sig["protected_low"]:
+                    continue
+
                 is_untouched_upside = (not sig["ever_touched"]) and (ltp > live_ema5)
                 priority = 0 if is_untouched_upside else 1
                 touch_status = "UNTOUCHED_UPSIDE (TOP)" if is_untouched_upside else "TOUCHED_ACTIVE"
@@ -247,16 +272,6 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
     except Exception:
         pass
     return stock_results
-
-def gspread_call(func, *args, **kwargs):
-    for attempt in range(5):
-        try:
-            return func(*args, **kwargs)
-        except gspread.exceptions.APIError as e:
-            if "429" in str(e) and attempt < 4:
-                time.sleep(15 * (attempt + 1))
-            else:
-                raise
 
 def run_scanner():
     now_ist = datetime.now(IST)
