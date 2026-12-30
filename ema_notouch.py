@@ -112,7 +112,6 @@ def calc_tv_ema(series, length=5):
     for i in range(length, len(series)):
         ema.iloc[i] = alpha * series.iloc[i] + (1 - alpha) * ema.iloc[i - 1]
     return ema
-
 def check_pinescript_5ema_green(df):
     df = df.copy()
     df["ema5"] = calc_tv_ema(df["close"], 5)
@@ -133,7 +132,6 @@ def check_pinescript_5ema_green(df):
         l = round(float(df["low"].iloc[i]), 2)
         e = round(float(df["ema5"].iloc[i]), 2)
 
-        # 1. જો કોઈ એક્ટિવ લીલી લાઈનનો Low તૂટે તો તેને ડિલીટ કરો
         remaining = []
         for line_obj in active_green_lines:
             if l < line_obj["protected_low"]:
@@ -143,7 +141,6 @@ def check_pinescript_5ema_green(df):
             remaining.append(line_obj)
         active_green_lines = remaining
 
-        # 2. 15:00 છેલ્લો સમય અને એકદમ કડક No-Touch (h < e) - કોઈ ખોટી છૂટ નહીં
         is_valid_time = (ts.hour < 15) or (ts.hour == 15 and ts.minute == 0)
         below5 = (h < e)
 
@@ -153,20 +150,29 @@ def check_pinescript_5ema_green(df):
                 ll5High = h
                 ll5Time = ts.strftime("%d-%b %H:%M")
         elif ll5 is not None:
-            # જ્યારે નવી કેન્ડલ પાછલા બોક્સનો High તોડે ત્યારે જ સિગ્નલ બને
             if h > ll5High:
                 active_green_lines.append({
                     "signal_time": ll5Time,
                     "breakout_level": ll5High,
                     "protected_low": ll5,
+                    "entry_idx": i,
                     "ever_touched": (l <= e <= h)
                 })
             ll5 = None
             ll5High = None
             ll5Time = None
 
-    today_signals = [s for s in active_green_lines if s["signal_time"].startswith(today_prefix)]
-    return today_signals
+    final_signals = []
+    for sig in active_green_lines:
+        if not sig["signal_time"].startswith(today_prefix):
+            continue
+        post_df = df.iloc[sig["entry_idx"]:]
+        min_post_low = round(float(post_df["low"].min()), 2)
+        if min_post_low < sig["protected_low"]:
+            continue
+        final_signals.append(sig)
+
+    return final_signals
 
 def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
     stock_results = []
