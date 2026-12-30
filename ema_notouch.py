@@ -216,13 +216,14 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
         if signals:
             ltp = round(float(df["close"].iloc[-1]), 2)
             live_ema5 = round(float(calc_tv_ema(df["close"], 5).iloc[-1]), 2)
+        signals = check_pinescript_5ema_green(df)
+        if signals:
+            ltp = round(float(df["close"].iloc[-1]), 2)
+            live_ema5 = round(float(calc_tv_ema(df["close"], 5).iloc[-1]), 2)
             for sig in signals:
-                if sig["ever_touched"]:
-                    continue
-
                 is_untouched_upside = (not sig["ever_touched"]) and (ltp > live_ema5)
-                if not is_untouched_upside:
-                    continue
+                priority = 0 if is_untouched_upside else 1
+                touch_status = "UNTOUCHED_UPSIDE (TOP)" if is_untouched_upside else "TOUCHED_ACTIVE"
 
                 row_data = [
                     sym,
@@ -231,13 +232,14 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
                     prev_day_vol,
                     prev_day_high,
                     prev_day_low,
-                    "UNTOUCHED_UPSIDE (TOP)",
+                    touch_status,
                     sig["signal_time"],
                     sig["breakout_level"],
                     live_ema5,
                     scan_time
                 ]
-                stock_results.append((sig["signal_time"], 0, row_data))
+                stock_results.append((sig["signal_time"], priority, row_data))
+
     except Exception:
         pass
     return stock_results
