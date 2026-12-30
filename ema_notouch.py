@@ -133,7 +133,7 @@ def check_pinescript_5ema_green(df):
         active_green_lines = remaining
 
         # 2. TradingView Pine Script મુજબ (EMA ના 0.02% સુધીના સૂક્ષ્મ તફાવતને ધ્યાનમાં રાખીને)
-        below5 = h <= (e * 1.0002)
+        below5 = h <= (e * 1.0008)
 
         if below5:
             if ll5 is None or l < ll5:
