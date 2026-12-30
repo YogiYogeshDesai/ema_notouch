@@ -103,6 +103,9 @@ def fetch_candles(instrument_key, access_token):
     }).dropna().reset_index()
 
     return df_tf
+    if not df_tf.empty:
+    df_tf = df_tf.iloc[:-1]
+
 
 def calc_tv_ema(series, length=5):
     sma = series.rolling(window=length, min_periods=length).mean()
