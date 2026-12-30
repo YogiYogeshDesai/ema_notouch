@@ -248,6 +248,16 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
         pass
     return stock_results
 
+def gspread_call(func, *args, **kwargs):
+    for attempt in range(5):
+        try:
+            return func(*args, **kwargs)
+        except gspread.exceptions.APIError as e:
+            if "429" in str(e) and attempt < 4:
+                time.sleep(15 * (attempt + 1))
+            else:
+                raise
+
 def run_scanner():
     now_ist = datetime.now(IST)
     force_run = os.environ.get("FORCE_RUN", "false").lower() == "true"
@@ -261,25 +271,26 @@ def run_scanner():
 
     client = get_gspread_client()
 
-    token_sheet = client.open_by_key(TOKEN_SHEET_ID)
-    token_ws = token_sheet.worksheet(TOKEN_TAB_NAME)
-    access_token = token_ws.acell(TOKEN_CELL).value
+    token_sheet = gspread_call(client.open_by_key, TOKEN_SHEET_ID)
+    token_ws = gspread_call(token_sheet.worksheet, TOKEN_TAB_NAME)
+    access_token = gspread_call(token_ws.acell, TOKEN_CELL).value
     if not access_token:
         print(f"Upstox Access Token not found in {TOKEN_TAB_NAME} {TOKEN_CELL}.")
         return
 
-    sheet = client.open_by_key(SCREENER_SHEET_ID)
-    master_ws = sheet.worksheet(MASTER_TAB)
-    symbols = [s.strip() for s in master_ws.col_values(1)[1:] if s.strip()]
+    sheet = gspread_call(client.open_by_key, SCREENER_SHEET_ID)
+    master_ws = gspread_call(sheet.worksheet, MASTER_TAB)
+    raw_symbols = gspread_call(master_ws.col_values, 1)
+    symbols = [s.strip() for s in raw_symbols[1:] if s.strip()]
     inst_map = get_upstox_instruments()
 
     filtered_map = filter_stocks_price_vol(symbols, inst_map, access_token)
-    print(f"Scanning {len(filtered_map)} stocks on {TIMEFRAME} (Price 500-10000 & Prev Vol > 1L)...")
+    print(f"Scanning {len(filtered_map)} stocks on {TIMEFRAME} (Price 500-10000 & Prev Vol > 25K)...")
 
     try:
-        out_ws = sheet.worksheet(OUTPUT_TAB)
+        out_ws = gspread_call(sheet.worksheet, OUTPUT_TAB)
     except gspread.WorksheetNotFound:
-        out_ws = sheet.add_worksheet(title=OUTPUT_TAB, rows=500, cols=15)
+        out_ws = gspread_call(sheet.add_worksheet, title=OUTPUT_TAB, rows=500, cols=15)
 
     headers = [
         "Symbol", "LTP", "Today_Volume", "Prev_Day_Volume",
@@ -302,17 +313,9 @@ def run_scanner():
     results.sort(key=lambda x: (x[0], x[1]))
     rows = [headers] + [r[2] for r in results]
 
-    for attempt in range(5):
-        try:
-            out_ws.clear()
-            out_ws.update(rows, "A1")
-            print(f"Updated {len(rows) - 1} signals at {scan_time}")
-            break
-        except gspread.exceptions.APIError as e:
-            if "429" in str(e) and attempt < 4:
-                time.sleep(15 * (attempt + 1))
-            else:
-                raise
+    gspread_call(out_ws.clear)
+    gspread_call(out_ws.update, rows, "A1")
+    print(f"Updated {len(rows) - 1} signals at {scan_time}")
 
 if __name__ == "__main__":
     run_scanner()
