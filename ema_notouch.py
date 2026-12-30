@@ -20,7 +20,8 @@ SCREENER_SHEET_ID = "1KPjTSFWFK8HMvQuEKgMecGvGHWAYUPyM4rudv7eradQ"
 MASTER_TAB = "Master_Data"
 
 OUTPUT_SHEET_ID = "1Ad8Mwe-sL7wGGdq-Su1gK6I5ZldzxYTjuBVGCTPLBUc"
-OUTPUT_TAB = "Dashboard"
+OUTPUT_TAB = "Sheet1"
+
 
 TIMEFRAME = "15min"
 
@@ -305,9 +306,9 @@ def run_scanner():
     print(f"Scanning {len(filtered_map)} stocks on {TIMEFRAME} (Price 500-10000 & Prev Vol > 25K)...")
 
     try:
-        out_ws = gspread_call(sheet.worksheet, OUTPUT_TAB)
-    except gspread.WorksheetNotFound:
-        out_ws = gspread_call(sheet.add_worksheet, title=OUTPUT_TAB, rows=500, cols=15)
+    out_sheet = gspread_call(client.open_by_key, OUTPUT_SHEET_ID)
+    out_ws = gspread_call(out_sheet.worksheet, OUTPUT_TAB)
+
 
     headers = [
         "Symbol", "LTP", "Today_Volume", "Prev_Day_Volume",
