@@ -296,8 +296,8 @@ def run_scanner():
         print(f"Upstox Access Token not found in {TOKEN_TAB_NAME} {TOKEN_CELL}.")
         return
 
-    sheet = gspread_call(client.open_by_key, SCREENER_SHEET_ID)
-    master_ws = gspread_call(sheet.worksheet, MASTER_TAB)
+    master_sheet = gspread_call(client.open_by_key, SCREENER_SHEET_ID)
+    master_ws = gspread_call(master_sheet.worksheet, MASTER_TAB)
     raw_symbols = gspread_call(master_ws.col_values, 1)
     symbols = [s.strip() for s in raw_symbols[1:] if s.strip()]
     inst_map = get_upstox_instruments()
@@ -305,10 +305,8 @@ def run_scanner():
     filtered_map = filter_stocks_price_vol(symbols, inst_map, access_token)
     print(f"Scanning {len(filtered_map)} stocks on {TIMEFRAME} (Price 500-10000 & Prev Vol > 25K)...")
 
-    try:
     out_sheet = gspread_call(client.open_by_key, OUTPUT_SHEET_ID)
     out_ws = gspread_call(out_sheet.worksheet, OUTPUT_TAB)
-
 
     headers = [
         "Symbol", "LTP", "Today_Volume", "Prev_Day_Volume",
@@ -331,9 +329,9 @@ def run_scanner():
     results.sort(key=lambda x: (x[0], x[1]))
     rows = [headers] + [r[2] for r in results]
 
-    gspread_call(out_ws.clear)
-    gspread_call(out_ws.update, rows, "A1")
-    print(f"Updated {len(rows) - 1} signals at {scan_time}")
+    gspread_call(out_ws.batch_clear, ["B7:L500"])
+    gspread_call(out_ws.update, rows, "B7")
+    print(f"Updated {len(rows) - 1} signals in B7 at {scan_time}")
 
 if __name__ == "__main__":
     run_scanner()
