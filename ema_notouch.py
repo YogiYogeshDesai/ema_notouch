@@ -22,7 +22,6 @@ MASTER_TAB = "Master_Data"
 OUTPUT_SHEET_ID = "1Ad8Mwe-sL7wGGdq-Su1gK6I5ZldzxYTjuBVGCTPLBUc"
 OUTPUT_TAB = "Sheet1"
 
-
 TIMEFRAME = "15min"
 
 def get_gspread_client():
@@ -108,7 +107,6 @@ def fetch_candles(instrument_key, access_token):
     df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
 
     return df
-
 
 def calc_tv_ema(series, length=5):
     sma = series.rolling(window=length, min_periods=length).mean()
