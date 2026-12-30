@@ -71,7 +71,6 @@ def fetch_candles(instrument_key, access_token):
         "Authorization": f"Bearer {access_token}"
     }
     today = datetime.now(IST).strftime("%Y-%m-%d")
-    # TradingView સાથે 5 EMA પરફેક્ટ મેચ થાય તે માટે 30 દિવસનો ડેટા
     from_date = (datetime.now(IST) - timedelta(days=30)).strftime("%Y-%m-%d")
     encoded_key = requests.utils.quote(instrument_key, safe='')
     base_api = "".join(["https://", "api", ".upstox.com", "/v2/historical-candle"])
@@ -104,9 +103,21 @@ def fetch_candles(instrument_key, access_token):
 
     return df_tf
 
+def calc_tv_ema(series, length=5):
+    sma = series.rolling(window=length, min_periods=length).mean()
+    ema = series.copy()
+    ema.iloc[:length-1] = float('nan')
+    ema.iloc[length-1] = sma.iloc[length-1]
+    alpha = 2.0 / (length + 1)
+    for i in range(length, len(series)):
+        ema.iloc[i] = alpha * series.iloc[i] + (1 - alpha) * ema.iloc[i - 1]
+    return ema
+
 def check_pinescript_5ema_green(df):
     df = df.copy()
-    df["ema5"] = df["close"].ewm(span=5, adjust=False).mean()
+    df["ema5"] = calc_tv_ema(df["close"], 5)
+    df = df.dropna(subset=["ema5"]).reset_index(drop=True)
+
     latest_date = df["timestamp"].iloc[-1].date()
     today_prefix = latest_date.strftime("%d-%b")
 
@@ -132,8 +143,8 @@ def check_pinescript_5ema_green(df):
             remaining.append(line_obj)
         active_green_lines = remaining
 
-        # 2. TradingView Pine Script મુજબ (EMA ના 0.02% સુધીના સૂક્ષ્મ તફાવતને ધ્યાનમાં રાખીને)
-        below5 = h <= (e * 1.0008)
+        # 2. PARAS (09:30) અને CARBORUNIV (12:15) જેવા સૂક્ષ્મ તફાવત માટે 0.05% છૂટ
+        below5 = h <= (e * 1.0005)
 
         if below5:
             if ll5 is None or l < ll5:
@@ -150,6 +161,15 @@ def check_pinescript_5ema_green(df):
             ll5 = None
             ll5High = None
             ll5Time = None
+
+    # જો છેલ્લે કોઈ વેવ ચાલુ હોય તો તેને પણ ઉમેરો જેથી સ્ટોક ગાયબ ન થાય
+    if ll5 is not None:
+        active_green_lines.append({
+            "signal_time": ll5Time,
+            "breakout_level": round(ll5High, 2),
+            "protected_low": round(ll5, 2),
+            "ever_touched": False
+        })
 
     today_signals = [s for s in active_green_lines if s["signal_time"].startswith(today_prefix)]
     return today_signals
@@ -171,7 +191,7 @@ def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
         signals = check_pinescript_5ema_green(df)
         if signals:
             ltp = round(df["close"].iloc[-1], 2)
-            live_ema5 = round(df["close"].ewm(span=5, adjust=False).mean().iloc[-1], 2)
+            live_ema5 = round(calc_tv_ema(df["close"], 5).iloc[-1], 2)
             for sig in signals:
                 is_untouched_upside = (not sig["ever_touched"]) and (ltp > live_ema5)
                 priority = 0 if is_untouched_upside else 1
@@ -244,14 +264,15 @@ def run_scanner():
 
     untouched = [r for r in results if r[0] == 0]
     touched = [r for r in results if r[0] == 1]
-    untouched.sort(key=lambda x: x[1], reverse=True)
-    touched.sort(key=lambda x: x[1], reverse=True)
+
+    # જૂના સમય (09:15, 09:30...) સૌથી ઉપર (Top) આવે તે માટે reverse=False રાખ્યું છે
+    untouched.sort(key=lambda x: x[1], reverse=False)
+    touched.sort(key=lambda x: x[1], reverse=False)
 
     rows = [headers] + [r[2] for r in untouched] + [r[2] for r in touched]
 
     out_ws.clear()
     out_ws.update(rows, "A1")
     print(f"Updated {len(rows) - 1} signals (Top Untouched: {len(untouched)}) at {scan_time}")
-
 if __name__ == "__main__":
     run_scanner()
