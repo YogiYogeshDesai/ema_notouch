@@ -21,7 +21,7 @@ MASTER_TAB = "Master_Data"
 OUTPUT_TAB = "EMA_NoTouch_Data"
 
 # ચાર્ટ મુજબ ટાઇમફ્રેમ ("5min" અથવા "15min")
-TIMEFRAME = "5min"
+TIMEFRAME = "15min"
 
 def get_gspread_client():
     creds_json = json.loads(os.environ["GCP_CREDENTIALS"])
