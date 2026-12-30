@@ -132,9 +132,17 @@ def check_pinescript_5ema_green(df):
 
     active_green_lines = []
     last_idx = len(df) - 1
+    prev_bar_date = None
 
     for i in range(len(df)):
         ts = df["timestamp"].iloc[i]
+        curr_bar_date = ts.date()
+        if prev_bar_date is not None and curr_bar_date != prev_bar_date:
+            ll5 = None
+            ll5High = None
+            ll5Time = None
+        prev_bar_date = curr_bar_date
+
         h = round(float(df["high"].iloc[i]), 2)
         l = round(float(df["low"].iloc[i]), 2)
         e = round(float(df["ema5"].iloc[i]), 2)
@@ -168,7 +176,7 @@ def check_pinescript_5ema_green(df):
                     "breakout_level": ll5High,
                     "protected_low": ll5,
                     "entry_idx": i,
-                    "ever_touched": (l <= e <= h)
+                    "ever_touched": False
                 })
             ll5 = None
             ll5High = None
@@ -185,6 +193,7 @@ def check_pinescript_5ema_green(df):
         final_signals.append(sig)
 
     return final_signals
+
 def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
     stock_results = []
     try:
