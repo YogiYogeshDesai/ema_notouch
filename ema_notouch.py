@@ -20,7 +20,6 @@ SCREENER_SHEET_ID = "1KPjTSFWFK8HMvQuEKgMecGvGHWAYUPyM4rudv7eradQ"
 MASTER_TAB = "Master_Data"
 OUTPUT_TAB = "EMA_NoTouch_Data"
 
-# ચાર્ટ મુજબ ટાઇમફ્રેમ ("5min" અથવા "15min")
 TIMEFRAME = "15min"
 
 def get_gspread_client():
@@ -72,7 +71,7 @@ def fetch_candles(instrument_key, access_token):
         "Authorization": f"Bearer {access_token}"
     }
     today = datetime.now(IST).strftime("%Y-%m-%d")
-    from_date = (datetime.now(IST) - timedelta(days=10)).strftime("%Y-%m-%d")
+    from_date = (datetime.now(IST) - timedelta(days=15)).strftime("%Y-%m-%d")
     encoded_key = requests.utils.quote(instrument_key, safe='')
     base_api = "".join(["https://", "api", ".upstox.com", "/v2/historical-candle"])
 
@@ -105,10 +104,6 @@ def fetch_candles(instrument_key, access_token):
     return df_tf
 
 def check_pinescript_5ema_green(df):
-    """
-    Pine Script line.new() મુજબ: ચાર્ટ પર જેટલી પણ લીલી લાઈનો (Green Lines)
-    બનેલી છે અને જેમનો Low હજુ તૂટ્યો નથી, તે બધી જ એક્ટિવ રહેશે!
-    """
     df = df.copy()
     df["ema5"] = df["close"].ewm(span=5, adjust=False).mean()
     latest_date = df["timestamp"].iloc[-1].date()
@@ -145,7 +140,7 @@ def check_pinescript_5ema_green(df):
                 ll5High = h
                 ll5Time = ts.strftime("%d-%b %H:%M")
         elif ll5 is not None:
-            # Pine Script: line.new() -> નવી લીલી લાઈન લિસ્ટમાં ઉમેરો (જૂની 09:15 ભૂંસાશે નહીં!)
+            # દરેક નવી લીલી લાઈન લિસ્ટમાં ઉમેરાશે (સવારની લાઈન ભૂંસાશે નહીં!)
             active_green_lines.append({
                 "signal_time": ll5Time,
                 "breakout_level": round(ll5High, 2),
@@ -156,10 +151,8 @@ def check_pinescript_5ema_green(df):
             ll5High = None
             ll5Time = None
 
-    # ફક્ત આજના (છેલ્લા ટ્રેડિંગ દિવસના) એક્ટિવ સિગ્નલ જ રિટર્ન કરો
     today_signals = [s for s in active_green_lines if s["signal_time"].startswith(today_prefix)]
     return today_signals
-
 
 def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
     stock_results = []
@@ -172,7 +165,8 @@ def process_single_stock(sym, inst_key, today_vol, access_token, scan_time):
         candle_vol = int(df[df["timestamp"].dt.date == latest_date]["volume"].sum())
         final_vol = max(today_vol, candle_vol)
 
-        if final_vol <= 100000:
+        # વોલ્યુમ શરત 0 રાખી છે (Vol > 0)
+        if final_vol <= 0:
             return stock_results
 
         signals = check_pinescript_5ema_green(df)
@@ -225,7 +219,7 @@ def run_scanner():
     inst_map = get_upstox_instruments()
 
     filtered_map = filter_stocks_price_vol(symbols, inst_map, access_token)
-    print(f"Scanning {len(filtered_map)} stocks on {TIMEFRAME} (Price 500-10000)...")
+    print(f"Scanning {len(filtered_map)} stocks on {TIMEFRAME} (Price 500-10000 & Vol > 0)...")
 
     try:
         out_ws = sheet.worksheet(OUTPUT_TAB)
