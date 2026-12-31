@@ -238,12 +238,11 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
         today_df = df[df["timestamp"].dt.date == latest_date]
 
         prev_day_vol = int(prev_day_df["volume"].sum())
-        today_candle_vol = int(today_df["volume"].sum())
-        display_vol = max(quote_vol, today_candle_vol)
-
         if prev_day_vol <= 25000:
             return stock_results
 
+        today_high = round(float(today_df["high"].max()), 2)
+        today_low = round(float(today_df["low"].min()), 2)
         prev_day_high = round(float(prev_day_df["high"].max()), 2)
         prev_day_low = round(float(prev_day_df["low"].min()), 2)
 
@@ -262,13 +261,13 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
                 row_data = [
                     sym,
                     ltp,
-                    display_vol,
-                    prev_day_vol,
+                    today_high,
+                    today_low,
                     prev_day_high,
                     prev_day_low,
-                    touch_status,
-                    sig["signal_time"],
                     sig["breakout_level"],
+                    sig["signal_time"],
+                    touch_status,
                     live_ema5,
                     scan_time
                 ]
@@ -310,9 +309,9 @@ def run_scanner():
     out_ws = gspread_call(out_sheet.worksheet, OUTPUT_TAB)
 
     headers = [
-        "Symbol", "LTP", "Today_Volume", "Prev_Day_Volume",
-        "Prev_Day_High", "Prev_Day_Low", "Status",
-        "NoTouch_Breakout_Time", "Breakout_High", "Current_5EMA", "Last_Updated"
+        "Symbol", "LTP", "High", "Low",
+        "P.Day_High", "P.Day_Low", "Breakout_High",
+        "NoTouch_Breakout_Time", "Status", "Current_5EMA", "Last_Updated"
     ]
     results = []
     scan_time = now_ist.strftime("%H:%M:%S")
