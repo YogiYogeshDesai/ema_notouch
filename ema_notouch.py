@@ -99,7 +99,7 @@ def scan_index_ema_notouch(label, inst_key, access_token, scan_time):
             status = "UNTOUCHED_UPSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
             up_row = [
                 label, ltp, today_high, today_low,
-                prev_day_high, prev_day_low, b_high, b_low, b_mid,
+                prev_day_high, prev_day_low, b_high, b_mid, b_low,
                 sig["signal_time"], status, live_ema5, scan_time
             ]
         else:
@@ -120,7 +120,7 @@ def scan_index_ema_notouch(label, inst_key, access_token, scan_time):
             status = "UNTOUCHED_DOWNSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
             down_row = [
                 label, ltp, today_high, today_low,
-                prev_day_high, prev_day_low, b_high, b_low, b_mid,
+                prev_day_high, prev_day_low, b_high, b_mid, b_low,
                 sig["signal_time"], status, live_ema5, scan_time
             ]
         else:
@@ -133,7 +133,6 @@ def scan_index_ema_notouch(label, inst_key, access_token, scan_time):
         return up_row, down_row
     except Exception:
         return blank_row, blank_row
-
 
 def filter_stocks_price_vol(symbols, inst_map, access_token):
     headers = {
@@ -370,7 +369,7 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
             status = "UNTOUCHED_UPSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
             row_data = [
                 sym, ltp, today_high, today_low,
-                prev_day_high, prev_day_low, b_high, b_low, b_mid,
+                prev_day_high, prev_day_low, b_high, b_mid, b_low,
                 sig["signal_time"], status, live_ema5, scan_time
             ]
             up_results.append((sig["signal_time"], priority, row_data))
@@ -386,7 +385,7 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
             status = "UNTOUCHED_DOWNSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
             row_data = [
                 sym, ltp, today_high, today_low,
-                prev_day_high, prev_day_low, b_high, b_low, b_mid,
+                prev_day_high, prev_day_low, b_high, b_mid, b_low,
                 sig["signal_time"], status, live_ema5, scan_time
             ]
             down_results.append((sig["signal_time"], priority, row_data))
@@ -447,12 +446,12 @@ def run_scanner():
 
     headers_up = [
         "Symbol", "LTP", "High", "Low",
-        "P.Day_High", "P.Day_Low", "Breakout_High", "Breakout_Low", "Breakout_Mid",
+        "P.Day_High", "P.Day_Low", "Breakout_High", "Breakout_Mid", "Breakout_Low",
         "NoTouch_Breakout_Time", "Status", "Current_5EMA", "Last_Updated"
     ]
     headers_down = [
         "Symbol", "LTP", "High", "Low",
-        "P.Day_High", "P.Day_Low", "Breakdown_High", "Breakdown_Low", "Breakdown_Mid",
+        "P.Day_High", "P.Day_Low", "Breakdown_High", "Breakdown_Mid", "Breakdown_Low",
         "NoTouch_Breakdown_Time", "Status", "Current_5EMA", "Last_Updated"
     ]
 
@@ -489,4 +488,3 @@ def run_scanner():
 
 if __name__ == "__main__":
     run_scanner()
-
