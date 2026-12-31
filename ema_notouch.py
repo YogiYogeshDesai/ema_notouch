@@ -60,45 +60,73 @@ def get_upstox_instruments():
     nifty_fut_key = nifty_futs[0][1] if nifty_futs else None
     return inst_map, nifty_fut_key
 
-def fetch_indices_summary(access_token, nifty_fut_key):
-    headers = {
-        "Accept": "application/json",
-        "Authorization": f"Bearer {access_token}"
-    }
-    quote_url = "".join(["https://", "api", ".upstox.com", "/v2/market-quote/quotes"])
-    keys = ["NSE_INDEX|Nifty 50", "NSE_INDEX|Nifty Bank"]
-    if nifty_fut_key:
-        keys.append(nifty_fut_key)
+def scan_index_ema_notouch(label, inst_key, access_token, scan_time):
+    blank_row = [label, "-", "-", "-", "-", "-", "-", "-", "NO_DATA", "-", scan_time]
+    if not inst_key:
+        return blank_row, blank_row
+    try:
+        df = fetch_candles(inst_key, access_token)
+        if df.empty or len(df) < 15:
+            return blank_row, blank_row
 
-    res = requests.get(quote_url, headers=headers, params={"instrument_key": ",".join(keys)}, timeout=15)
-    data = res.json().get("data", {}) if res.status_code == 200 else {}
+        unique_dates = sorted(df["timestamp"].dt.date.unique())
+        if len(unique_dates) < 2:
+            return blank_row, blank_row
 
-    def parse_quote(target_token, label):
-        for _, info in data.items():
-            if info.get("instrument_token") == target_token:
-                ltp = round(float(info.get("last_price", 0)), 2)
-                ohlc_close = float(info.get("ohlc", {}).get("close", 0))
-                net_chg = info.get("net_change")
-                if net_chg is not None and float(net_chg) != 0:
-                    chg = round(float(net_chg), 2)
-                    prev_close = ltp - chg
-                elif ohlc_close > 0:
-                    chg = round(ltp - ohlc_close, 2)
-                    prev_close = ohlc_close
-                else:
-                    chg = 0.0
-                    prev_close = 0.0
-                pct = round((chg / prev_close) * 100, 2) if prev_close > 0 else 0.0
-                chg_str = f"+{chg:.2f}" if chg > 0 else f"{chg:.2f}"
-                pct_str = f"+{pct:.2f}%" if pct > 0 else f"{pct:.2f}%"
-                return [label, ltp, chg_str, pct_str]
-        return [label, 0, "0.00", "0.00%"]
+        latest_date = unique_dates[-1]
+        prev_date = unique_dates[-2]
 
-    row_nifty = parse_quote("NSE_INDEX|Nifty 50", "NIFTY 50")
-    row_fut = parse_quote(nifty_fut_key, "NIFTY FUTURE") if nifty_fut_key else ["NIFTY FUTURE", 0, "0.00", "0.00%"]
-    row_bnf = parse_quote("NSE_INDEX|Nifty Bank", "NIFTY BANK")
-    return [row_nifty, row_fut, row_bnf]
+        prev_day_df = df[df["timestamp"].dt.date == prev_date]
+        today_df = df[df["timestamp"].dt.date == latest_date]
 
+        today_high = round(float(today_df["high"].max()), 2)
+        today_low = round(float(today_df["low"].min()), 2)
+        prev_day_high = round(float(prev_day_df["high"].max()), 2)
+        prev_day_low = round(float(prev_day_df["low"].min()), 2)
+
+        ltp = round(float(df["close"].iloc[-1]), 2)
+        live_ema5 = round(float(calc_tv_ema(df["close"], 5).iloc[-1]), 2)
+        signals_up, signals_down = check_pinescript_5ema_signals(df)
+
+        valid_up = [s for s in signals_up if ltp >= s["protected_level"]]
+        if valid_up:
+            valid_up.sort(key=lambda s: (0 if (not s["ever_touched"] and ltp > live_ema5) else 1, s["signal_time"]))
+            sig = valid_up[0]
+            is_untouched = (not sig["ever_touched"]) and (ltp > live_ema5)
+            status = "UNTOUCHED_UPSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
+            up_row = [
+                label, ltp, today_high, today_low,
+                prev_day_high, prev_day_low, sig["trigger_level"],
+                sig["signal_time"], status, live_ema5, scan_time
+            ]
+        else:
+            up_row = [
+                label, ltp, today_high, today_low,
+                prev_day_high, prev_day_low, "-",
+                "-", "NO_SIGNAL", live_ema5, scan_time
+            ]
+
+        valid_down = [s for s in signals_down if ltp <= s["protected_level"]]
+        if valid_down:
+            valid_down.sort(key=lambda s: (0 if (not s["ever_touched"] and ltp < live_ema5) else 1, s["signal_time"]))
+            sig = valid_down[0]
+            is_untouched = (not sig["ever_touched"]) and (ltp < live_ema5)
+            status = "UNTOUCHED_DOWNSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
+            down_row = [
+                label, ltp, today_high, today_low,
+                prev_day_high, prev_day_low, sig["trigger_level"],
+                sig["signal_time"], status, live_ema5, scan_time
+            ]
+        else:
+            down_row = [
+                label, ltp, today_high, today_low,
+                prev_day_high, prev_day_low, "-",
+                "-", "NO_SIGNAL", live_ema5, scan_time
+            ]
+
+        return up_row, down_row
+    except Exception:
+        return blank_row, blank_row
 
 def filter_stocks_price_vol(symbols, inst_map, access_token):
     headers = {
@@ -174,7 +202,6 @@ def calc_tv_ema(series, length=5):
     for i in range(length, len(series)):
         ema.iloc[i] = alpha * series.iloc[i] + (1 - alpha) * ema.iloc[i - 1]
     return ema
-
 def check_pinescript_5ema_signals(df):
     df = df.copy()
     df["ema5"] = calc_tv_ema(df["close"], 5)
@@ -381,7 +408,14 @@ def run_scanner():
     symbols = [s.strip() for s in raw_symbols[1:] if s.strip()]
     inst_map, nifty_fut_key = get_upstox_instruments()
 
-    index_rows = fetch_indices_summary(access_token, nifty_fut_key)
+    scan_time = now_ist.strftime("%H:%M:%S")
+
+    n_up, n_down = scan_index_ema_notouch("NIFTY 50", "NSE_INDEX|Nifty 50", access_token, scan_time)
+    f_up, f_down = scan_index_ema_notouch("NIFTY FUTURE", nifty_fut_key, access_token, scan_time)
+    b_up, b_down = scan_index_ema_notouch("NIFTY BANK", "NSE_INDEX|Nifty Bank", access_token, scan_time)
+
+    index_rows_up = [n_up, f_up, b_up]
+    index_rows_down = [n_down, f_down, b_down]
 
     filtered_map = filter_stocks_price_vol(symbols, inst_map, access_token)
     print(f"Scanning {len(filtered_map)} stocks on {TIMEFRAME} (Price 500-10000 & Prev Vol > 25K)...")
@@ -411,7 +445,6 @@ def run_scanner():
 
     all_up = []
     all_down = []
-    scan_time = now_ist.strftime("%H:%M:%S")
 
     with ThreadPoolExecutor(max_workers=10) as executor:
         futures = [
@@ -431,15 +464,15 @@ def run_scanner():
     rows_up = [headers_up] + [r[2] for r in all_up]
     rows_down = [headers_down] + [r[2] for r in all_down]
 
-    gspread_call(out_ws1.batch_clear, ["B4:E6", "B7:L500"])
-    gspread_call(out_ws1.update, index_rows, "B4")
+    gspread_call(out_ws1.batch_clear, ["B4:L500"])
+    gspread_call(out_ws1.update, index_rows_up, "B4")
     gspread_call(out_ws1.update, rows_up, "B7")
 
-    gspread_call(out_ws2.batch_clear, ["B4:E6", "B7:L500"])
-    gspread_call(out_ws2.update, index_rows, "B4")
+    gspread_call(out_ws2.batch_clear, ["B4:L500"])
+    gspread_call(out_ws2.update, index_rows_down, "B4")
     gspread_call(out_ws2.update, rows_down, "B7")
 
-    print(f"Updated Indices (B4:E6), {len(rows_up) - 1} UP & {len(rows_down) - 1} DOWN at {scan_time}")
+    print(f"Updated Indices (B4:L6), {len(rows_up) - 1} UP & {len(rows_down) - 1} DOWN at {scan_time}")
 
 if __name__ == "__main__":
     run_scanner()
