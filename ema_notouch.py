@@ -47,10 +47,58 @@ def get_upstox_instruments():
         data = json.loads(f.read().decode('utf-8'))
 
     inst_map = {}
+    nifty_futs = []
     for item in data:
-        if item.get("segment") == "NSE_EQ" and item.get("instrument_type") == "EQ":
+        seg = item.get("segment")
+        itype = item.get("instrument_type")
+        if seg == "NSE_EQ" and itype == "EQ":
             inst_map[item.get("trading_symbol")] = item.get("instrument_key")
-    return inst_map
+        elif seg == "NSE_FO" and itype == "FUT" and item.get("name") == "NIFTY":
+            nifty_futs.append((item.get("expiry", 0), item.get("instrument_key")))
+
+    nifty_futs.sort(key=lambda x: x[0])
+    nifty_fut_key = nifty_futs[0][1] if nifty_futs else None
+    return inst_map, nifty_fut_key
+
+def fetch_indices_summary(access_token, nifty_fut_key):
+    headers = {
+        "Accept": "application/json",
+        "Authorization": f"Bearer {access_token}"
+    }
+    quote_url = "".join(["https://", "api", ".upstox.com", "/v2/market-quote/quotes"])
+    keys = ["NSE_INDEX|Nifty 50", "NSE_INDEX|Nifty Bank"]
+    if nifty_fut_key:
+        keys.append(nifty_fut_key)
+
+    res = requests.get(quote_url, headers=headers, params={"instrument_key": ",".join(keys)}, timeout=15)
+    data = res.json().get("data", {}) if res.status_code == 200 else {}
+
+    def parse_quote(target_token, label):
+        for _, info in data.items():
+            if info.get("instrument_token") == target_token:
+                ltp = round(float(info.get("last_price", 0)), 2)
+                ohlc_close = float(info.get("ohlc", {}).get("close", 0))
+                net_chg = info.get("net_change")
+                if net_chg is not None and float(net_chg) != 0:
+                    chg = round(float(net_chg), 2)
+                    prev_close = ltp - chg
+                elif ohlc_close > 0:
+                    chg = round(ltp - ohlc_close, 2)
+                    prev_close = ohlc_close
+                else:
+                    chg = 0.0
+                    prev_close = 0.0
+                pct = round((chg / prev_close) * 100, 2) if prev_close > 0 else 0.0
+                chg_str = f"+{chg:.2f}" if chg > 0 else f"{chg:.2f}"
+                pct_str = f"+{pct:.2f}%" if pct > 0 else f"{pct:.2f}%"
+                return [label, ltp, chg_str, pct_str]
+        return [label, 0, "0.00", "0.00%"]
+
+    row_nifty = parse_quote("NSE_INDEX|Nifty 50", "NIFTY 50")
+    row_fut = parse_quote(nifty_fut_key, "NIFTY FUTURE") if nifty_fut_key else ["NIFTY FUTURE", 0, "0.00", "0.00%"]
+    row_bnf = parse_quote("NSE_INDEX|Nifty Bank", "NIFTY BANK")
+    return [row_nifty, row_fut, row_bnf]
+
 
 def filter_stocks_price_vol(symbols, inst_map, access_token):
     headers = {
@@ -331,7 +379,9 @@ def run_scanner():
     master_ws = gspread_call(master_sheet.worksheet, MASTER_TAB)
     raw_symbols = gspread_call(master_ws.col_values, 1)
     symbols = [s.strip() for s in raw_symbols[1:] if s.strip()]
-    inst_map = get_upstox_instruments()
+    inst_map, nifty_fut_key = get_upstox_instruments()
+
+    index_rows = fetch_indices_summary(access_token, nifty_fut_key)
 
     filtered_map = filter_stocks_price_vol(symbols, inst_map, access_token)
     print(f"Scanning {len(filtered_map)} stocks on {TIMEFRAME} (Price 500-10000 & Prev Vol > 25K)...")
@@ -381,13 +431,15 @@ def run_scanner():
     rows_up = [headers_up] + [r[2] for r in all_up]
     rows_down = [headers_down] + [r[2] for r in all_down]
 
-    gspread_call(out_ws1.batch_clear, ["B7:L500"])
+    gspread_call(out_ws1.batch_clear, ["B4:E6", "B7:L500"])
+    gspread_call(out_ws1.update, index_rows, "B4")
     gspread_call(out_ws1.update, rows_up, "B7")
 
-    gspread_call(out_ws2.batch_clear, ["B7:L500"])
+    gspread_call(out_ws2.batch_clear, ["B4:E6", "B7:L500"])
+    gspread_call(out_ws2.update, index_rows, "B4")
     gspread_call(out_ws2.update, rows_down, "B7")
 
-    print(f"Updated {len(rows_up) - 1} UP ({UP_TAB}) & {len(rows_down) - 1} DOWN ({DOWN_TAB}) at {scan_time}")
+    print(f"Updated Indices (B4:E6), {len(rows_up) - 1} UP & {len(rows_down) - 1} DOWN at {scan_time}")
 
 if __name__ == "__main__":
     run_scanner()
