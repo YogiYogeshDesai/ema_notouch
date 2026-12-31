@@ -61,7 +61,7 @@ def get_upstox_instruments():
     return inst_map, nifty_fut_key
 
 def scan_index_ema_notouch(label, inst_key, access_token, scan_time):
-    blank_row = [label, "-", "-", "-", "-", "-", "-", "-", "NO_DATA", "-", scan_time]
+    blank_row = [label, "-", "-", "-", "-", "-", "-", "-", "-", "-", "NO_DATA", "-", scan_time]
     if not inst_key:
         return blank_row, blank_row
     try:
@@ -92,17 +92,20 @@ def scan_index_ema_notouch(label, inst_key, access_token, scan_time):
         if valid_up:
             valid_up.sort(key=lambda s: (0 if (not s["ever_touched"] and ltp > live_ema5) else 1, s["signal_time"]))
             sig = valid_up[0]
+            b_high = sig["trigger_level"]
+            b_low = sig["protected_level"]
+            b_mid = round((b_high + b_low) / 2.0, 2)
             is_untouched = (not sig["ever_touched"]) and (ltp > live_ema5)
             status = "UNTOUCHED_UPSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
             up_row = [
                 label, ltp, today_high, today_low,
-                prev_day_high, prev_day_low, sig["trigger_level"],
+                prev_day_high, prev_day_low, b_high, b_low, b_mid,
                 sig["signal_time"], status, live_ema5, scan_time
             ]
         else:
             up_row = [
                 label, ltp, today_high, today_low,
-                prev_day_high, prev_day_low, "-",
+                prev_day_high, prev_day_low, "-", "-", "-",
                 "-", "NO_SIGNAL", live_ema5, scan_time
             ]
 
@@ -110,23 +113,27 @@ def scan_index_ema_notouch(label, inst_key, access_token, scan_time):
         if valid_down:
             valid_down.sort(key=lambda s: (0 if (not s["ever_touched"] and ltp < live_ema5) else 1, s["signal_time"]))
             sig = valid_down[0]
+            b_high = sig["protected_level"]
+            b_low = sig["trigger_level"]
+            b_mid = round((b_high + b_low) / 2.0, 2)
             is_untouched = (not sig["ever_touched"]) and (ltp < live_ema5)
             status = "UNTOUCHED_DOWNSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
             down_row = [
                 label, ltp, today_high, today_low,
-                prev_day_high, prev_day_low, sig["trigger_level"],
+                prev_day_high, prev_day_low, b_high, b_low, b_mid,
                 sig["signal_time"], status, live_ema5, scan_time
             ]
         else:
             down_row = [
                 label, ltp, today_high, today_low,
-                prev_day_high, prev_day_low, "-",
+                prev_day_high, prev_day_low, "-", "-", "-",
                 "-", "NO_SIGNAL", live_ema5, scan_time
             ]
 
         return up_row, down_row
     except Exception:
         return blank_row, blank_row
+
 
 def filter_stocks_price_vol(symbols, inst_map, access_token):
     headers = {
@@ -355,12 +362,15 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
         for sig in signals_up:
             if ltp < sig["protected_level"]:
                 continue
+            b_high = sig["trigger_level"]
+            b_low = sig["protected_level"]
+            b_mid = round((b_high + b_low) / 2.0, 2)
             is_untouched = (not sig["ever_touched"]) and (ltp > live_ema5)
             priority = 0 if is_untouched else 1
             status = "UNTOUCHED_UPSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
             row_data = [
                 sym, ltp, today_high, today_low,
-                prev_day_high, prev_day_low, sig["trigger_level"],
+                prev_day_high, prev_day_low, b_high, b_low, b_mid,
                 sig["signal_time"], status, live_ema5, scan_time
             ]
             up_results.append((sig["signal_time"], priority, row_data))
@@ -368,12 +378,15 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
         for sig in signals_down:
             if ltp > sig["protected_level"]:
                 continue
+            b_high = sig["protected_level"]
+            b_low = sig["trigger_level"]
+            b_mid = round((b_high + b_low) / 2.0, 2)
             is_untouched = (not sig["ever_touched"]) and (ltp < live_ema5)
             priority = 0 if is_untouched else 1
             status = "UNTOUCHED_DOWNSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
             row_data = [
                 sym, ltp, today_high, today_low,
-                prev_day_high, prev_day_low, sig["trigger_level"],
+                prev_day_high, prev_day_low, b_high, b_low, b_mid,
                 sig["signal_time"], status, live_ema5, scan_time
             ]
             down_results.append((sig["signal_time"], priority, row_data))
@@ -425,21 +438,21 @@ def run_scanner():
     try:
         out_ws1 = gspread_call(out_sheet.worksheet, UP_TAB)
     except gspread.WorksheetNotFound:
-        out_ws1 = gspread_call(out_sheet.add_worksheet, title=UP_TAB, rows=500, cols=15)
+        out_ws1 = gspread_call(out_sheet.add_worksheet, title=UP_TAB, rows=500, cols=16)
 
     try:
         out_ws2 = gspread_call(out_sheet.worksheet, DOWN_TAB)
     except gspread.WorksheetNotFound:
-        out_ws2 = gspread_call(out_sheet.add_worksheet, title=DOWN_TAB, rows=500, cols=15)
+        out_ws2 = gspread_call(out_sheet.add_worksheet, title=DOWN_TAB, rows=500, cols=16)
 
     headers_up = [
         "Symbol", "LTP", "High", "Low",
-        "P.Day_High", "P.Day_Low", "Breakout_High",
+        "P.Day_High", "P.Day_Low", "Breakout_High", "Breakout_Low", "Breakout_Mid",
         "NoTouch_Breakout_Time", "Status", "Current_5EMA", "Last_Updated"
     ]
     headers_down = [
         "Symbol", "LTP", "High", "Low",
-        "P.Day_High", "P.Day_Low", "Breakdown_Low",
+        "P.Day_High", "P.Day_Low", "Breakdown_High", "Breakdown_Low", "Breakdown_Mid",
         "NoTouch_Breakdown_Time", "Status", "Current_5EMA", "Last_Updated"
     ]
 
@@ -464,15 +477,16 @@ def run_scanner():
     rows_up = [headers_up] + [r[2] for r in all_up]
     rows_down = [headers_down] + [r[2] for r in all_down]
 
-    gspread_call(out_ws1.batch_clear, ["B4:L500"])
+    gspread_call(out_ws1.batch_clear, ["B4:N500"])
     gspread_call(out_ws1.update, index_rows_up, "B4")
     gspread_call(out_ws1.update, rows_up, "B7")
 
-    gspread_call(out_ws2.batch_clear, ["B4:L500"])
+    gspread_call(out_ws2.batch_clear, ["B4:N500"])
     gspread_call(out_ws2.update, index_rows_down, "B4")
     gspread_call(out_ws2.update, rows_down, "B7")
 
-    print(f"Updated Indices (B4:L6), {len(rows_up) - 1} UP & {len(rows_down) - 1} DOWN at {scan_time}")
+    print(f"Updated Indices (B4:N6), {len(rows_up) - 1} UP & {len(rows_down) - 1} DOWN at {scan_time}")
 
 if __name__ == "__main__":
     run_scanner()
+
