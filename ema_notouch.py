@@ -52,6 +52,81 @@ def get_upstox_instruments():
             inst_map[item.get("trading_symbol")] = item.get("instrument_key")
     return inst_map
 
+def filter_stocks_price_vol(symbols, inst_map, access_token):
+    headers = {
+        "Accept": "application/json",
+        "Authorization": f"Bearer {access_token}"
+    }
+    quote_url = "".join(["https://", "api", ".upstox.com", "/v2/market-quote/quotes"])
+    unique_symbols = list(dict.fromkeys(symbols))
+    valid_keys = [inst_map[s] for s in unique_symbols if s in inst_map]
+    filtered_stocks = {}
+    rev_map = {v: k for k, v in inst_map.items()}
+
+    for i in range(0, len(valid_keys), 500):
+        batch = valid_keys[i:i+500]
+        params = {"instrument_key": ",".join(batch)}
+        res = requests.get(quote_url, headers=headers, params=params, timeout=20)
+        if res.status_code == 200:
+            data = res.json().get("data", {})
+            for _, info in data.items():
+                ltp = info.get("last_price", 0)
+                vol = info.get("volume", 0)
+                token_key = info.get("instrument_token")
+                if ltp and (500 < ltp < 10000) and token_key in rev_map:
+                    sym_name = rev_map[token_key]
+                    filtered_stocks[sym_name] = int(vol)
+    return filtered_stocks
+
+def fetch_candles(instrument_key, access_token):
+    headers = {
+        "Accept": "application/json",
+        "Authorization": f"Bearer {access_token}"
+    }
+    now_ist = datetime.now(IST)
+    today = now_ist.strftime("%Y-%m-%d")
+    from_date = (now_ist - timedelta(days=30)).strftime("%Y-%m-%d")
+    encoded_key = requests.utils.quote(instrument_key, safe='')
+    base_api = "".join(["https://", "api", ".upstox.com", "/v2/historical-candle"])
+
+    hist_url = f"{base_api}/{encoded_key}/1minute/{today}/{from_date}"
+    r_hist = requests.get(hist_url, headers=headers, timeout=15)
+    candles = []
+    if r_hist.status_code == 200:
+        candles.extend(r_hist.json().get("data", {}).get("candles", []))
+
+    intra_url = f"{base_api}/intraday/{encoded_key}/1minute"
+    r_intra = requests.get(intra_url, headers=headers, timeout=15)
+    if r_intra.status_code == 200:
+        candles.extend(r_intra.json().get("data", {}).get("candles", []))
+
+    if not candles:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(candles, columns=["timestamp", "open", "high", "low", "close", "volume", "oi"])
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").set_index("timestamp")
+
+    df_tf = df.resample(TIMEFRAME, offset="15min").agg({
+        "open": "first",
+        "high": "max",
+        "low": "min",
+        "close": "last",
+        "volume": "sum"
+    }).dropna().reset_index()
+
+    return df_tf
+
+def calc_tv_ema(series, length=5):
+    sma = series.rolling(window=length, min_periods=length).mean()
+    ema = series.copy()
+    ema.iloc[:length-1] = float('nan')
+    ema.iloc[length-1] = sma.iloc[length-1]
+    alpha = 2.0 / (length + 1)
+    for i in range(length, len(series)):
+        ema.iloc[i] = alpha * series.iloc[i] + (1 - alpha) * ema.iloc[i - 1]
+    return ema
+
 def check_pinescript_5ema_signals(df):
     df = df.copy()
     df["ema5"] = calc_tv_ema(df["close"], 5)
