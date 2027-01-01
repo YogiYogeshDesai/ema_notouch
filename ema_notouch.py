@@ -22,6 +22,7 @@ MASTER_TAB = "Master_Data"
 OUTPUT_SHEET_ID = "1Ad8Mwe-sL7wGGdq-Su1gK6I5ZldzxYTjuBVGCTPLBUc"
 UP_TAB = "upside Breakout"
 DOWN_TAB = "downside Breakout"
+ALERT_LOG_TAB = "Alert_Log"
 
 TIMEFRAME = "15min"
 
@@ -38,6 +39,19 @@ def gspread_call(func, *args, **kwargs):
                 time.sleep(15 * (attempt + 1))
             else:
                 raise
+
+def send_telegram_alert(message):
+    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not bot_token or not chat_id:
+        return False
+    url = "".join(["https://", "api.telegram.org", "/bot", bot_token, "/sendMessage"])
+    payload = {"chat_id": chat_id, "text": message, "parse_mode": "HTML"}
+    try:
+        res = requests.post(url, json=payload, timeout=10)
+        return res.status_code == 200
+    except Exception:
+        return False
 
 def get_upstox_instruments():
     host = "".join(["https://", "assets", ".upstox.com"])
@@ -61,7 +75,7 @@ def get_upstox_instruments():
     return inst_map, nifty_fut_key
 
 def scan_index_ema_notouch(label, inst_key, access_token, scan_time):
-    blank_row = [label, "-", "-", "-", "-", "-", "-", "-", "-", "-", "NO_DATA", "-", scan_time]
+    blank_row = [label, "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "NO_DATA", "-", scan_time]
     if not inst_key:
         return blank_row, blank_row
     try:
@@ -86,6 +100,7 @@ def scan_index_ema_notouch(label, inst_key, access_token, scan_time):
 
         ltp = round(float(df["close"].iloc[-1]), 2)
         live_ema5 = round(float(calc_tv_ema(df["close"], 5).iloc[-1]), 2)
+        ema20_1h = calc_1h_ema20(df)
         signals_up, signals_down = check_pinescript_5ema_signals(df)
 
         valid_up = [s for s in signals_up if ltp >= s["protected_level"]]
@@ -95,16 +110,24 @@ def scan_index_ema_notouch(label, inst_key, access_token, scan_time):
             b_high = sig["trigger_level"]
             b_low = sig["protected_level"]
             b_mid = round((b_high + b_low) / 2.0, 2)
+            risk = round(b_high - b_low, 2)
+            sl_pct = round((risk / b_high) * 100, 2) if b_high > 0 else 0.0
+            target_1_2 = round(b_high + (2 * risk), 2)
             is_untouched = (not sig["ever_touched"]) and (ltp > live_ema5)
+            h1_ok = (ema20_1h is not None and ltp > ema20_1h)
+            grade = "A+ SETUP" if (is_untouched and h1_ok and sl_pct <= 1.5) else ("A SETUP" if is_untouched else "B SETUP")
+            conf = "1H_20EMA" if h1_ok else "-"
             status = "UNTOUCHED_UPSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
             up_row = [
                 label, ltp, sig["signal_time"], b_low, b_mid, b_high,
+                f"{sl_pct}%", target_1_2, grade, conf,
                 today_high, prev_day_high, today_low, prev_day_low,
                 status, live_ema5, scan_time
             ]
         else:
             up_row = [
                 label, ltp, "-", "-", "-", "-",
+                "-", "-", "-", "-",
                 today_high, prev_day_high, today_low, prev_day_low,
                 "NO_SIGNAL", live_ema5, scan_time
             ]
@@ -116,16 +139,24 @@ def scan_index_ema_notouch(label, inst_key, access_token, scan_time):
             b_high = sig["protected_level"]
             b_low = sig["trigger_level"]
             b_mid = round((b_high + b_low) / 2.0, 2)
+            risk = round(b_high - b_low, 2)
+            sl_pct = round((risk / b_low) * 100, 2) if b_low > 0 else 0.0
+            target_1_2 = round(b_low - (2 * risk), 2)
             is_untouched = (not sig["ever_touched"]) and (ltp < live_ema5)
+            h1_ok = (ema20_1h is not None and ltp < ema20_1h)
+            grade = "A+ SETUP" if (is_untouched and h1_ok and sl_pct <= 1.5) else ("A SETUP" if is_untouched else "B SETUP")
+            conf = "1H_20EMA" if h1_ok else "-"
             status = "UNTOUCHED_DOWNSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
             down_row = [
                 label, ltp, sig["signal_time"], b_low, b_mid, b_high,
+                f"{sl_pct}%", target_1_2, grade, conf,
                 today_high, prev_day_high, today_low, prev_day_low,
                 status, live_ema5, scan_time
             ]
         else:
             down_row = [
                 label, ltp, "-", "-", "-", "-",
+                "-", "-", "-", "-",
                 today_high, prev_day_high, today_low, prev_day_low,
                 "NO_SIGNAL", live_ema5, scan_time
             ]
@@ -200,6 +231,8 @@ def fetch_candles(instrument_key, access_token):
     return df_tf
 
 def calc_tv_ema(series, length=5):
+    if len(series) < length:
+        return pd.Series([float('nan')] * len(series), index=series.index)
     sma = series.rolling(window=length, min_periods=length).mean()
     ema = series.copy()
     ema.iloc[:length-1] = float('nan')
@@ -209,9 +242,33 @@ def calc_tv_ema(series, length=5):
         ema.iloc[i] = alpha * series.iloc[i] + (1 - alpha) * ema.iloc[i - 1]
     return ema
 
+def calc_1h_ema20(df_15m):
+    try:
+        temp = df_15m.set_index("timestamp")
+        df_1h = temp.resample("1h", offset="15min").agg({"close": "last"}).dropna()
+        if len(df_1h) < 20:
+            return None
+        ema20 = calc_tv_ema(df_1h["close"], 20).iloc[-1]
+        return round(float(ema20), 2) if pd.notna(ema20) else None
+    except Exception:
+        return None
+
+def calc_today_vwap(today_df):
+    try:
+        vol = today_df["volume"]
+        total_vol = vol.sum()
+        if total_vol <= 0:
+            return None
+        typical_price = (today_df["high"] + today_df["low"] + today_df["close"]) / 3.0
+        vwap = (typical_price * vol).sum() / total_vol
+        return round(float(vwap), 2)
+    except Exception:
+        return None
+
 def check_pinescript_5ema_signals(df):
     df = df.copy()
     df["ema5"] = calc_tv_ema(df["close"], 5)
+    df["avg_vol10"] = df["volume"].rolling(window=10, min_periods=3).mean().shift(1)
     df = df.dropna(subset=["ema5"]).reset_index(drop=True)
 
     now_ist = datetime.now(IST)
@@ -241,6 +298,9 @@ def check_pinescript_5ema_signals(df):
         h = round(float(df["high"].iloc[i]), 2)
         l = round(float(df["low"].iloc[i]), 2)
         e = round(float(df["ema5"].iloc[i]), 2)
+        v = float(df["volume"].iloc[i])
+        avg_v = float(df["avg_vol10"].iloc[i]) if pd.notna(df["avg_vol10"].iloc[i]) else 0.0
+        is_vol_spike = (avg_v > 0 and v >= avg_v * 1.5)
 
         is_unclosed = is_market_live and (i == last_idx)
 
@@ -287,7 +347,8 @@ def check_pinescript_5ema_signals(df):
                     "trigger_level": ll5High,
                     "protected_level": ll5,
                     "signal_idx": ll5Idx,
-                    "ever_touched": False
+                    "ever_touched": False,
+                    "vol_spike": is_vol_spike
                 })
             ll5, ll5High, ll5Time, ll5Idx = None, None, None, None
 
@@ -304,7 +365,8 @@ def check_pinescript_5ema_signals(df):
                     "trigger_level": hh5Low,
                     "protected_level": hh5,
                     "signal_idx": hh5Idx,
-                    "ever_touched": False
+                    "ever_touched": False,
+                    "vol_spike": is_vol_spike
                 })
             hh5, hh5Low, hh5Time, hh5Idx = None, None, None, None
 
@@ -358,6 +420,8 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
         signals_up, signals_down = check_pinescript_5ema_signals(df)
         ltp = round(float(df["close"].iloc[-1]), 2)
         live_ema5 = round(float(calc_tv_ema(df["close"], 5).iloc[-1]), 2)
+        ema20_1h = calc_1h_ema20(df)
+        vwap = calc_today_vwap(today_df)
 
         for sig in signals_up:
             if ltp < sig["protected_level"]:
@@ -365,15 +429,46 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
             b_high = sig["trigger_level"]
             b_low = sig["protected_level"]
             b_mid = round((b_high + b_low) / 2.0, 2)
+            risk = round(b_high - b_low, 2)
+            sl_pct = round((risk / b_high) * 100, 2) if b_high > 0 else 0.0
+            target_1_2 = round(b_high + (2 * risk), 2)
+
             is_untouched = (not sig["ever_touched"]) and (ltp > live_ema5)
-            priority = 0 if is_untouched else 1
+            vol_ok = sig["vol_spike"]
+            vwap_ok = (vwap is not None and ltp > vwap)
+            h1_ok = (ema20_1h is not None and ltp > ema20_1h)
+
+            tags = []
+            if vol_ok:
+                tags.append("VOL_1.5X")
+            if vwap_ok:
+                tags.append("ABOVE_VWAP")
+            if h1_ok:
+                tags.append("1H_20EMA")
+            conf_str = " + ".join(tags) if tags else "-"
+
+            if is_untouched and vol_ok and vwap_ok and h1_ok and sl_pct <= 1.5:
+                grade = "A+ SETUP"
+                grade_rank = 0
+            elif is_untouched and (vwap_ok or h1_ok):
+                grade = "A SETUP"
+                grade_rank = 1
+            elif is_untouched:
+                grade = "B+ SETUP"
+                grade_rank = 2
+            else:
+                grade = "B SETUP"
+                grade_rank = 3
+
             status = "UNTOUCHED_UPSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
             row_data = [
                 sym, ltp, sig["signal_time"], b_low, b_mid, b_high,
+                f"{sl_pct}%", target_1_2, grade, conf_str,
                 today_high, prev_day_high, today_low, prev_day_low,
                 status, live_ema5, scan_time
             ]
-            up_results.append((sig["signal_time"], priority, row_data))
+            alert_id = f"UP|{sym}|{sig['signal_time']}"
+            up_results.append((grade_rank, sig["signal_time"], row_data, alert_id, grade))
 
         for sig in signals_down:
             if ltp > sig["protected_level"]:
@@ -381,15 +476,46 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
             b_high = sig["protected_level"]
             b_low = sig["trigger_level"]
             b_mid = round((b_high + b_low) / 2.0, 2)
+            risk = round(b_high - b_low, 2)
+            sl_pct = round((risk / b_low) * 100, 2) if b_low > 0 else 0.0
+            target_1_2 = round(b_low - (2 * risk), 2)
+
             is_untouched = (not sig["ever_touched"]) and (ltp < live_ema5)
-            priority = 0 if is_untouched else 1
+            vol_ok = sig["vol_spike"]
+            vwap_ok = (vwap is not None and ltp < vwap)
+            h1_ok = (ema20_1h is not None and ltp < ema20_1h)
+
+            tags = []
+            if vol_ok:
+                tags.append("VOL_1.5X")
+            if vwap_ok:
+                tags.append("BELOW_VWAP")
+            if h1_ok:
+                tags.append("1H_20EMA")
+            conf_str = " + ".join(tags) if tags else "-"
+
+            if is_untouched and vol_ok and vwap_ok and h1_ok and sl_pct <= 1.5:
+                grade = "A+ SETUP"
+                grade_rank = 0
+            elif is_untouched and (vwap_ok or h1_ok):
+                grade = "A SETUP"
+                grade_rank = 1
+            elif is_untouched:
+                grade = "B+ SETUP"
+                grade_rank = 2
+            else:
+                grade = "B SETUP"
+                grade_rank = 3
+
             status = "UNTOUCHED_DOWNSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
             row_data = [
                 sym, ltp, sig["signal_time"], b_low, b_mid, b_high,
+                f"{sl_pct}%", target_1_2, grade, conf_str,
                 today_high, prev_day_high, today_low, prev_day_low,
                 status, live_ema5, scan_time
             ]
-            down_results.append((sig["signal_time"], priority, row_data))
+            alert_id = f"DOWN|{sym}|{sig['signal_time']}"
+            down_results.append((grade_rank, sig["signal_time"], row_data, alert_id, grade))
 
     except Exception:
         pass
@@ -422,6 +548,7 @@ def run_scanner():
     inst_map, nifty_fut_key = get_upstox_instruments()
 
     scan_time = now_ist.strftime("%H:%M:%S")
+    today_str = now_ist.strftime("%Y-%m-%d")
 
     n_up, n_down = scan_index_ema_notouch("NIFTY 50", "NSE_INDEX|Nifty 50", access_token, scan_time)
     f_up, f_down = scan_index_ema_notouch("NIFTY FUTURE", nifty_fut_key, access_token, scan_time)
@@ -438,20 +565,30 @@ def run_scanner():
     try:
         out_ws1 = gspread_call(out_sheet.worksheet, UP_TAB)
     except gspread.WorksheetNotFound:
-        out_ws1 = gspread_call(out_sheet.add_worksheet, title=UP_TAB, rows=500, cols=16)
+        out_ws1 = gspread_call(out_sheet.add_worksheet, title=UP_TAB, rows=500, cols=20)
 
     try:
         out_ws2 = gspread_call(out_sheet.worksheet, DOWN_TAB)
     except gspread.WorksheetNotFound:
-        out_ws2 = gspread_call(out_sheet.add_worksheet, title=DOWN_TAB, rows=500, cols=16)
+        out_ws2 = gspread_call(out_sheet.add_worksheet, title=DOWN_TAB, rows=500, cols=20)
+
+    try:
+        log_ws = gspread_call(out_sheet.worksheet, ALERT_LOG_TAB)
+    except gspread.WorksheetNotFound:
+        log_ws = gspread_call(out_sheet.add_worksheet, title=ALERT_LOG_TAB, rows=1000, cols=3)
+
+    logged_rows = gspread_call(log_ws.get_all_values)
+    sent_alerts = {r[1] for r in logged_rows if len(r) >= 2 and r[0] == today_str}
 
     headers_up = [
         "Symbol", "LTP", "NoTouch_Breakout_Time", "Breakout_Low", "Breakout_Mid", "Breakout_High",
+        "SL_%", "Target_1_2", "Setup_Grade", "Confluence",
         "High", "P.Day_High", "Low", "P.Day_Low",
         "Status", "Current_5EMA", "Last_Updated"
     ]
     headers_down = [
         "Symbol", "LTP", "NoTouch_Breakdown_Time", "Breakdown_Low", "Breakdown_Mid", "Breakdown_High",
+        "SL_%", "Target_1_2", "Setup_Grade", "Confluence",
         "High", "P.Day_High", "Low", "P.Day_Low",
         "Status", "Current_5EMA", "Last_Updated"
     ]
@@ -477,15 +614,49 @@ def run_scanner():
     rows_up = [headers_up] + [r[2] for r in all_up]
     rows_down = [headers_down] + [r[2] for r in all_down]
 
-    gspread_call(out_ws1.batch_clear, ["B4:N500"])
+    gspread_call(out_ws1.batch_clear, ["B4:R500"])
     gspread_call(out_ws1.update, index_rows_up, "B4")
     gspread_call(out_ws1.update, rows_up, "B7")
 
-    gspread_call(out_ws2.batch_clear, ["B4:N500"])
+    gspread_call(out_ws2.batch_clear, ["B4:R500"])
     gspread_call(out_ws2.update, index_rows_down, "B4")
     gspread_call(out_ws2.update, rows_down, "B7")
 
-    print(f"Updated Indices (B4:N6), {len(rows_up) - 1} UP & {len(rows_down) - 1} DOWN at {scan_time}")
+    new_logs = []
+    for _, _, r, alert_id, grade in all_up:
+        if grade in ("A+ SETUP", "A SETUP") and alert_id not in sent_alerts:
+            msg = (
+                f"🚀 <b>{grade} — UPSIDE 5 EMA NO-TOUCH</b>\n"
+                f"📌 <b>Stock:</b> {r[0]} | <b>LTP:</b> {r[1]}\n"
+                f"⏰ <b>Signal Time:</b> {r[2]}\n"
+                f"🎯 <b>Entry (&gt;):</b> {r[5]} | <b>Mid:</b> {r[4]}\n"
+                f"🛑 <b>SL:</b> {r[3]} ({r[6]}) | <b>Target (1:2):</b> {r[7]}\n"
+                f"✅ <b>Filters:</b> {r[9]}"
+            )
+            if send_telegram_alert(msg):
+                new_logs.append([today_str, alert_id, scan_time])
+
+    for _, _, r, alert_id, grade in all_down:
+        if grade in ("A+ SETUP", "A SETUP") and alert_id not in sent_alerts:
+            msg = (
+                f"🔻 <b>{grade} — DOWNSIDE 5 EMA NO-TOUCH</b>\n"
+                f"📌 <b>Stock:</b> {r[0]} | <b>LTP:</b> {r[1]}\n"
+                f"⏰ <b>Signal Time:</b> {r[2]}\n"
+                f"🎯 <b>Entry (&lt;):</b> {r[3]} | <b>Mid:</b> {r[4]}\n"
+                f"🛑 <b>SL:</b> {r[5]} ({r[6]}) | <b>Target (1:2):</b> {r[7]}\n"
+                f"✅ <b>Filters:</b> {r[9]}"
+            )
+            if send_telegram_alert(msg):
+                new_logs.append([today_str, alert_id, scan_time])
+
+    if new_logs:
+        existing_clean = [r for r in logged_rows if len(r) >= 2 and r[0] == today_str]
+        gspread_call(log_ws.clear)
+        gspread_call(log_ws.update, existing_clean + new_logs, "A1")
+
+    print(f"Updated Indices & Screener: {len(rows_up) - 1} UP & {len(rows_down) - 1} DOWN at {scan_time}")
 
 if __name__ == "__main__":
     run_scanner()
+
+
