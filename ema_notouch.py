@@ -98,15 +98,15 @@ def scan_index_ema_notouch(label, inst_key, access_token, scan_time):
             is_untouched = (not sig["ever_touched"]) and (ltp > live_ema5)
             status = "UNTOUCHED_UPSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
             up_row = [
-                label, ltp, today_high, today_low,
-                prev_day_high, prev_day_low, b_high, b_mid, b_low,
-                sig["signal_time"], status, live_ema5, scan_time
+                label, ltp, sig["signal_time"], b_low, b_mid, b_high,
+                today_high, prev_day_high, today_low, prev_day_low,
+                status, live_ema5, scan_time
             ]
         else:
             up_row = [
-                label, ltp, today_high, today_low,
-                prev_day_high, prev_day_low, "-", "-", "-",
-                "-", "NO_SIGNAL", live_ema5, scan_time
+                label, ltp, "-", "-", "-", "-",
+                today_high, prev_day_high, today_low, prev_day_low,
+                "NO_SIGNAL", live_ema5, scan_time
             ]
 
         valid_down = [s for s in signals_down if ltp <= s["protected_level"]]
@@ -119,15 +119,15 @@ def scan_index_ema_notouch(label, inst_key, access_token, scan_time):
             is_untouched = (not sig["ever_touched"]) and (ltp < live_ema5)
             status = "UNTOUCHED_DOWNSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
             down_row = [
-                label, ltp, today_high, today_low,
-                prev_day_high, prev_day_low, b_high, b_mid, b_low,
-                sig["signal_time"], status, live_ema5, scan_time
+                label, ltp, sig["signal_time"], b_low, b_mid, b_high,
+                today_high, prev_day_high, today_low, prev_day_low,
+                status, live_ema5, scan_time
             ]
         else:
             down_row = [
-                label, ltp, today_high, today_low,
-                prev_day_high, prev_day_low, "-", "-", "-",
-                "-", "NO_SIGNAL", live_ema5, scan_time
+                label, ltp, "-", "-", "-", "-",
+                today_high, prev_day_high, today_low, prev_day_low,
+                "NO_SIGNAL", live_ema5, scan_time
             ]
 
         return up_row, down_row
@@ -208,6 +208,7 @@ def calc_tv_ema(series, length=5):
     for i in range(length, len(series)):
         ema.iloc[i] = alpha * series.iloc[i] + (1 - alpha) * ema.iloc[i - 1]
     return ema
+
 def check_pinescript_5ema_signals(df):
     df = df.copy()
     df["ema5"] = calc_tv_ema(df["close"], 5)
@@ -368,9 +369,9 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
             priority = 0 if is_untouched else 1
             status = "UNTOUCHED_UPSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
             row_data = [
-                sym, ltp, today_high, today_low,
-                prev_day_high, prev_day_low, b_high, b_mid, b_low,
-                sig["signal_time"], status, live_ema5, scan_time
+                sym, ltp, sig["signal_time"], b_low, b_mid, b_high,
+                today_high, prev_day_high, today_low, prev_day_low,
+                status, live_ema5, scan_time
             ]
             up_results.append((sig["signal_time"], priority, row_data))
 
@@ -384,9 +385,9 @@ def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
             priority = 0 if is_untouched else 1
             status = "UNTOUCHED_DOWNSIDE (TOP)" if is_untouched else "TOUCHED_ACTIVE"
             row_data = [
-                sym, ltp, today_high, today_low,
-                prev_day_high, prev_day_low, b_high, b_mid, b_low,
-                sig["signal_time"], status, live_ema5, scan_time
+                sym, ltp, sig["signal_time"], b_low, b_mid, b_high,
+                today_high, prev_day_high, today_low, prev_day_low,
+                status, live_ema5, scan_time
             ]
             down_results.append((sig["signal_time"], priority, row_data))
 
@@ -445,14 +446,14 @@ def run_scanner():
         out_ws2 = gspread_call(out_sheet.add_worksheet, title=DOWN_TAB, rows=500, cols=16)
 
     headers_up = [
-        "Symbol", "LTP", "High", "Low",
-        "P.Day_High", "P.Day_Low", "Breakout_High", "Breakout_Mid", "Breakout_Low",
-        "NoTouch_Breakout_Time", "Status", "Current_5EMA", "Last_Updated"
+        "Symbol", "LTP", "NoTouch_Breakout_Time", "Breakout_Low", "Breakout_Mid", "Breakout_High",
+        "High", "P.Day_High", "Low", "P.Day_Low",
+        "Status", "Current_5EMA", "Last_Updated"
     ]
     headers_down = [
-        "Symbol", "LTP", "High", "Low",
-        "P.Day_High", "P.Day_Low", "Breakdown_High", "Breakdown_Mid", "Breakdown_Low",
-        "NoTouch_Breakdown_Time", "Status", "Current_5EMA", "Last_Updated"
+        "Symbol", "LTP", "NoTouch_Breakdown_Time", "Breakdown_Low", "Breakdown_Mid", "Breakdown_High",
+        "High", "P.Day_High", "Low", "P.Day_Low",
+        "Status", "Current_5EMA", "Last_Updated"
     ]
 
     all_up = []
