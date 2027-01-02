@@ -587,15 +587,6 @@ def run_scanner():
     except gspread.WorksheetNotFound:
         log_ws = gspread_call(out_sheet.add_worksheet, title=ALERT_LOG_TAB, rows=1000, cols=3)
 
-    # --- TEST BLOCK ---
-    test_key = "TEST_PING_01"
-    existing_keys = gspread_call(log_ws.col_values, 2)
-    if test_key not in existing_keys:
-        print("TOKEN FOUND:", bool(TELEGRAM_BOT_TOKEN), "CHAT_ID FOUND:", bool(TELEGRAM_CHAT_ID))
-        ok = send_telegram_alert("🧪 <b>Test Alert:</b> ema_notouch.py અને Alert_Log બંને Connected છે! ✅")
-        print("Telegram Send Result:", ok)
-        gspread_call(log_ws.append_row, [today_str, test_key, f"TELE_OK={ok}"])
-
     logged_rows = gspread_call(log_ws.get_all_values)
     sent_alerts = {r[1] for r in logged_rows if len(r) >= 2 and r[0] == today_str}
 
@@ -642,38 +633,64 @@ def run_scanner():
     gspread_call(out_ws2.update, rows_down, "B7")
 
     new_logs = []
-    for _, _, r, alert_id, grade in all_up:
-        if grade in ("A+ SETUP", "A SETUP") and alert_id not in sent_alerts:
-            msg = (
-                f"🚀 <b>{grade} — UPSIDE 5 EMA NO-TOUCH</b>\n"
-                f"📌 <b>Stock:</b> {r[0]} | <b>LTP:</b> {r[1]}\n"
-                f"⏰ <b>Signal Time:</b> {r[2]}\n"
-                f"🎯 <b>Entry (&gt;):</b> {r[5]} | <b>Mid:</b> {r[4]}\n"
-                f"🛑 <b>SL:</b> {r[3]} ({r[6]}) | <b>Target (1:2):</b> {r[7]}\n"
-                f"✅ <b>Filters:</b> {r[9]}"
-            )
-            if send_telegram_alert(msg):
-                new_logs.append([today_str, alert_id, scan_time])
 
-    for _, _, r, alert_id, grade in all_down:
-        if grade in ("A+ SETUP", "A SETUP") and alert_id not in sent_alerts:
-            msg = (
-                f"🔻 <b>{grade} — DOWNSIDE 5 EMA NO-TOUCH</b>\n"
-                f"📌 <b>Stock:</b> {r[0]} | <b>LTP:</b> {r[1]}\n"
-                f"⏰ <b>Signal Time:</b> {r[2]}\n"
-                f"🎯 <b>Entry (&lt;):</b> {r[3]} | <b>Mid:</b> {r[4]}\n"
-                f"🛑 <b>SL:</b> {r[5]} ({r[6]}) | <b>Target (1:2):</b> {r[7]}\n"
-                f"✅ <b>Filters:</b> {r[9]}"
-            )
-            if send_telegram_alert(msg):
-                new_logs.append([today_str, alert_id, scan_time])
+    def handle_stock_alerts(items_list, side):
+        direction_txt = "🟢 UPSIDE" if side == "UPSIDE" else "🔴 DOWNSIDE"
+        for item in items_list:
+            row = item[2]
+            sym = row[0]
+            ltp = row[1]
+            nt_time = row[2]
+            low_v = row[3]
+            high_v = row[5]
+            sl_pct = row[6]
+            tgt_v = row[7]
+            tgt_status = row[8]
+            grade = row[9]
+            conf = row[10]
+
+            entry_lbl = f"High: {high_v}" if side == "UPSIDE" else f"Low: {low_v}"
+            sl_lbl = f"Low: {low_v}" if side == "UPSIDE" else f"High: {high_v}"
+
+            # 1. New Setup Alert (A+ SETUP અને A SETUP માટે)
+            setup_key = f"{sym}_{side}_{nt_time}_SETUP"
+            if grade in ["A+ SETUP", "A SETUP"] and setup_key not in sent_alerts:
+                msg = (
+                    f"🚀 <b>5 EMA NO-TOUCH ({direction_txt})</b>\n"
+                    f"📌 <b>Stock:</b> #{sym}\n"
+                    f"⭐ <b>Grade:</b> {grade}\n"
+                    f"⏰ <b>Candle Time:</b> {nt_time}\n"
+                    f"💰 <b>LTP:</b> {ltp}\n"
+                    f"🎯 <b>Trigger ({entry_lbl})</b> | <b>SL ({sl_lbl} | {sl_pct}%)</b>\n"
+                    f"🏆 <b>Target (1:2):</b> {tgt_v}\n"
+                    f"📊 <b>Confluence:</b> {conf if conf else 'None'}"
+                )
+                if send_telegram_alert(msg):
+                    sent_alerts.add(setup_key)
+                    new_logs.append([today_str, setup_key, f"{sym} ({grade})"])
+
+            # 2. Target Hit Alert (TARGET HIT ✅ થવા પર)
+            target_key = f"{sym}_{side}_{nt_time}_TARGET"
+            if tgt_status == "TARGET HIT ✅" and target_key not in sent_alerts:
+                msg = (
+                    f"✅ <b>TARGET HIT (1:2) - {direction_txt}</b>\n"
+                    f"📌 <b>Stock:</b> #{sym}\n"
+                    f"⭐ <b>Grade:</b> {grade}\n"
+                    f"⏰ <b>Setup Time:</b> {nt_time}\n"
+                    f"🏆 <b>Target:</b> {tgt_v} | <b>Current LTP:</b> {ltp}"
+                )
+                if send_telegram_alert(msg):
+                    sent_alerts.add(target_key)
+                    new_logs.append([today_str, target_key, f"{sym} (TARGET HIT)"])
+
+    handle_stock_alerts(all_up, "UPSIDE")
+    handle_stock_alerts(all_down, "DOWNSIDE")
 
     if new_logs:
-        existing_clean = [r for r in logged_rows if len(r) >= 2 and r[0] == today_str]
-        gspread_call(log_ws.clear)
-        gspread_call(log_ws.update, existing_clean + new_logs, "A1")
+        gspread_call(log_ws.append_rows, new_logs)
 
-    print(f"Updated Indices & Screener: {len(rows_up) - 1} UP & {len(rows_down) - 1} DOWN at {scan_time}")
+    print(f"Updated Indices & Screener: {len(all_up)} UP & {len(all_down)} DOWN at {scan_time}")
+
 
 if __name__ == "__main__":
     run_scanner()
