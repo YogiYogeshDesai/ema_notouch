@@ -581,31 +581,37 @@ def run_scanner():
     except gspread.WorksheetNotFound:
         out_ws2 = gspread_call(out_sheet.add_worksheet, title=DOWN_TAB, rows=500, cols=20)
 
-try:
-    log_ws = gspread_call(out_sheet.worksheet, ALERT_LOG_TAB)
-except gspread.WorksheetNotFound:
-    log_ws = gspread_call(out_sheet.add_worksheet, title=ALERT_LOG_TAB, rows=1000, cols=3)
+    try:
+        log_ws = gspread_call(out_sheet.worksheet, ALERT_LOG_TAB)
+    except gspread.WorksheetNotFound:
+        log_ws = gspread_call(out_sheet.add_worksheet, title=ALERT_LOG_TAB, rows=1000, cols=3)
 
-# --- અહીં લાઈન 588 પર આ 6 લાઈન મૂકો (0 space, એકદમ ડાબી બાજુથી) ---
-test_key = "TEST_PING_01"
-existing_keys = gspread_call(log_ws.col_values, 2)
-if test_key not in existing_keys:
-    if send_telegram_alert("🧪 <b>Test Alert:</b> ema_notouch.py અને Alert_Log બંને Connected છે! ✅"):
-        gspread_call(log_ws.append_row, [today_str, test_key, "TEST_STOCK"])
-        print("Test alert sent & logged successfully!")
+    # --- TEST BLOCK (ટેસ્ટ પૂરો થાય એટલે કાઢી નાખજો) ---
+    test_key = "TEST_PING_01"
+    existing_keys = gspread_call(log_ws.col_values, 2)
+    if test_key not in existing_keys:
+        if send_telegram_alert("🧪 <b>Test Alert:</b> ema_notouch.py અને Alert_Log બંને Connected છે! ✅"):
+            gspread_call(log_ws.append_row, [today_str, test_key, "TEST_STOCK"])
+            print("Test alert sent & logged successfully!")
 
-logged_rows = gspread_call(log_ws.get_all_values)
-sent_alerts = {r[1] for r in logged_rows if len(r) >= 2 and r[0] == today_str}
+    logged_rows = gspread_call(log_ws.get_all_values)
+    sent_alerts = {r[1] for r in logged_rows if len(r) >= 2 and r[0] == today_str}
 
-headers_up = [
+    headers_up = [
         "Symbol", "LTP", "NoTouch_Breakout_Time", "Breakout_Low", "Breakout_Mid", "Breakout_High",
-        "SL_%", "Target_1_2", "Setup_Grade", "Confluence",
+        "SL_%", "Target_1_2", "Target_Status", "Setup_Grade", "Confluence",
         "High", "P.Day_High", "Low", "P.Day_Low",
         "Status", "Current_5EMA", "Last_Updated"
     ]
-
+    headers_down = [
+        "Symbol", "LTP", "NoTouch_Breakdown_Time", "Breakdown_Low", "Breakdown_Mid", "Breakdown_High",
+        "SL_%", "Target_1_2", "Target_Status", "Setup_Grade", "Confluence",
+        "High", "P.Day_High", "Low", "P.Day_Low",
+        "Status", "Current_5EMA", "Last_Updated"
+    ]
     all_up = []
     all_down = []
+
 
     with ThreadPoolExecutor(max_workers=10) as executor:
         futures = [
