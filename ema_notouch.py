@@ -40,8 +40,8 @@ def gspread_call(func, *args, **kwargs):
             else:
                 raise
 
-TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
-TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
 def send_telegram_alert(message):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
@@ -56,12 +56,13 @@ def send_telegram_alert(message):
     }
     try:
         res = requests.post(url, json=payload, timeout=10)
+        if res.status_code != 200:
+            print("Telegram API Error:", res.status_code, res.text)
         return res.status_code == 200
     except Exception as e:
-        print(f"Telegram Error: {e}")
+        print("Telegram Exception:", e)
         return False
-
-
+        
 def get_upstox_instruments():
     host = "".join(["https://", "assets", ".upstox.com"])
     url = host + "/market-quote/instruments/exchange/NSE.json.gz"
