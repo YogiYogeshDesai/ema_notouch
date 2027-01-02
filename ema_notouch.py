@@ -597,14 +597,8 @@ if test_key not in existing_keys:
 logged_rows = gspread_call(log_ws.get_all_values)
 sent_alerts = {r[1] for r in logged_rows if len(r) >= 2 and r[0] == today_str}
 
-    headers_up = [
+headers_up = [
         "Symbol", "LTP", "NoTouch_Breakout_Time", "Breakout_Low", "Breakout_Mid", "Breakout_High",
-        "SL_%", "Target_1_2", "Setup_Grade", "Confluence",
-        "High", "P.Day_High", "Low", "P.Day_Low",
-        "Status", "Current_5EMA", "Last_Updated"
-    ]
-    headers_down = [
-        "Symbol", "LTP", "NoTouch_Breakdown_Time", "Breakdown_Low", "Breakdown_Mid", "Breakdown_High",
         "SL_%", "Target_1_2", "Setup_Grade", "Confluence",
         "High", "P.Day_High", "Low", "P.Day_Low",
         "Status", "Current_5EMA", "Last_Updated"
