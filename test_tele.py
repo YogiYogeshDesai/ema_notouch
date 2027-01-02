@@ -1,7 +1,7 @@
 import requests
 
 BOT_TOKEN = " 8922331326:AAHpzXM9R_H2x6jKyNGFJuFWPZqJl1UYmlg"
-CHAT_ID = "તમારો_CHAT_ID_અહીં_મૂકો"
+CHAT_ID = "5390207013"
 
 url = f"https://telegram.org{BOT_TOKEN}/sendMessage"
 payload = {
