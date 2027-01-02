@@ -586,13 +586,14 @@ def run_scanner():
     except gspread.WorksheetNotFound:
         log_ws = gspread_call(out_sheet.add_worksheet, title=ALERT_LOG_TAB, rows=1000, cols=3)
 
-    # --- TEST BLOCK (ટેસ્ટ પૂરો થાય એટલે કાઢી નાખજો) ---
+    # --- TEST BLOCK ---
     test_key = "TEST_PING_01"
     existing_keys = gspread_call(log_ws.col_values, 2)
     if test_key not in existing_keys:
-        if send_telegram_alert("🧪 <b>Test Alert:</b> ema_notouch.py અને Alert_Log બંને Connected છે! ✅"):
-            gspread_call(log_ws.append_row, [today_str, test_key, "TEST_STOCK"])
-            print("Test alert sent & logged successfully!")
+        print("TOKEN FOUND:", bool(TELEGRAM_BOT_TOKEN), "CHAT_ID FOUND:", bool(TELEGRAM_CHAT_ID))
+        ok = send_telegram_alert("🧪 <b>Test Alert:</b> ema_notouch.py અને Alert_Log બંને Connected છે! ✅")
+        print("Telegram Send Result:", ok)
+        gspread_call(log_ws.append_row, [today_str, test_key, f"TELE_OK={ok}"])
 
     logged_rows = gspread_call(log_ws.get_all_values)
     sent_alerts = {r[1] for r in logged_rows if len(r) >= 2 and r[0] == today_str}
