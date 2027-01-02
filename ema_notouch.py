@@ -83,7 +83,176 @@ def get_upstox_instruments():
     nifty_futs.sort(key=lambda x: x[0])
     nifty_fut_key = nifty_futs[0][1] if nifty_futs else None
     return inst_map, nifty_fut_key
+def filter_stocks_price_vol(symbols, inst_map, access_token):
+    headers = {"Accept": "application/json", "Authorization": f"Bearer {access_token}"}
+    quote_url = "".join(["https://", "api", ".upstox.com", "/v2/market-quote/quotes"])
+    unique_symbols = list(dict.fromkeys(symbols))
+    valid_keys = [inst_map[s] for s in unique_symbols if s in inst_map]
+    filtered_stocks = {}
+    rev_map = {v: k for k, v in inst_map.items()}
 
+    for i in range(0, len(valid_keys), 500):
+        batch = valid_keys[i:i+500]
+        res = requests.get(quote_url, headers=headers, params={"instrument_key": ",".join(batch)}, timeout=20)
+        if res.status_code == 200:
+            for _, info in res.json().get("data", {}).items():
+                ltp = info.get("last_price", 0)
+                token_key = info.get("instrument_token")
+                if ltp and (500 < ltp < 10000) and token_key in rev_map:
+                    filtered_stocks[rev_map[token_key]] = int(info.get("volume", 0))
+    return filtered_stocks
+
+def fetch_candles(instrument_key, access_token):
+    headers = {"Accept": "application/json", "Authorization": f"Bearer {access_token}"}
+    now_ist = datetime.now(IST)
+    today = now_ist.strftime("%Y-%m-%d")
+    from_date = (now_ist - timedelta(days=30)).strftime("%Y-%m-%d")
+    encoded_key = requests.utils.quote(instrument_key, safe='')
+    base_api = "".join(["https://", "api", ".upstox.com", "/v2/historical-candle"])
+
+    candles = []
+    r_hist = requests.get(f"{base_api}/{encoded_key}/1minute/{today}/{from_date}", headers=headers, timeout=15)
+    if r_hist.status_code == 200:
+        candles.extend(r_hist.json().get("data", {}).get("candles", []))
+
+    r_intra = requests.get(f"{base_api}/intraday/{encoded_key}/1minute", headers=headers, timeout=15)
+    if r_intra.status_code == 200:
+        candles.extend(r_intra.json().get("data", {}).get("candles", []))
+
+    if not candles:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(candles, columns=["timestamp", "open", "high", "low", "close", "volume", "oi"])
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").set_index("timestamp")
+
+    return df.resample(TIMEFRAME, offset="15min").agg({
+        "open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"
+    }).dropna().reset_index()
+
+def calc_tv_ema(series, length=5):
+    if len(series) < length:
+        return pd.Series([float('nan')] * len(series), index=series.index)
+    sma = series.rolling(window=length, min_periods=length).mean()
+    ema = series.copy()
+    ema.iloc[:length-1] = float('nan')
+    ema.iloc[length-1] = sma.iloc[length-1]
+    alpha = 2.0 / (length + 1)
+    for i in range(length, len(series)):
+        ema.iloc[i] = alpha * series.iloc[i] + (1 - alpha) * ema.iloc[i - 1]
+    return ema
+
+def calc_1h_ema20(df_15m):
+    try:
+        df_1h = df_15m.set_index("timestamp").resample("1h", offset="15min").agg({"close": "last"}).dropna()
+        if len(df_1h) < 20:
+            return None
+        ema20 = calc_tv_ema(df_1h["close"], 20).iloc[-1]
+        return round(float(ema20), 2) if pd.notna(ema20) else None
+    except Exception:
+        return None
+
+def calc_today_vwap(today_df):
+    try:
+        total_vol = today_df["volume"].sum()
+        if total_vol <= 0:
+            return None
+        tp = (today_df["high"] + today_df["low"] + today_df["close"]) / 3.0
+        return round(float((tp * today_df["volume"]).sum() / total_vol), 2)
+    except Exception:
+        return None
+
+def check_pinescript_5ema_signals(df):
+    df = df.copy()
+    df["ema5"] = calc_tv_ema(df["close"], 5)
+    df["avg_vol10"] = df["volume"].rolling(window=10, min_periods=3).mean().shift(1)
+    df = df.dropna(subset=["ema5"]).reset_index(drop=True)
+
+    now_ist = datetime.now(IST)
+    m_open = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+    m_close = now_ist.replace(hour=15, minute=30, second=0, microsecond=0)
+    is_market_live = (m_open <= now_ist < m_close)
+    today_prefix = df["timestamp"].iloc[-1].date().strftime("%d-%b")
+
+    ll5, ll5High, ll5Time, ll5Idx = None, None, None, None
+    hh5, hh5Low, hh5Time, hh5Idx = None, None, None, None
+    active_green_lines, active_red_lines = [], []
+    last_idx = len(df) - 1
+    prev_bar_date = None
+
+    for i in range(len(df)):
+        ts = df["timestamp"].iloc[i]
+        curr_bar_date = ts.date()
+        if prev_bar_date is not None and curr_bar_date != prev_bar_date:
+            ll5, ll5High, ll5Time, ll5Idx = None, None, None, None
+            hh5, hh5Low, hh5Time, hh5Idx = None, None, None, None
+        prev_bar_date = curr_bar_date
+
+        h = round(float(df["high"].iloc[i]), 2)
+        l = round(float(df["low"].iloc[i]), 2)
+        e = round(float(df["ema5"].iloc[i]), 2)
+        v = float(df["volume"].iloc[i])
+        avg_v = float(df["avg_vol10"].iloc[i]) if pd.notna(df["avg_vol10"].iloc[i]) else 0.0
+        is_vol_spike = (avg_v > 0 and v >= avg_v * 1.5)
+
+        active_green_lines = [obj for obj in active_green_lines if l >= obj["protected_level"]]
+        for obj in active_green_lines:
+            if l <= e <= h:
+                obj["ever_touched"] = True
+
+        active_red_lines = [obj for obj in active_red_lines if h <= obj["protected_level"]]
+        for obj in active_red_lines:
+            if l <= e <= h:
+                obj["ever_touched"] = True
+
+        if ll5 is not None and l < ll5:
+            ll5, ll5High, ll5Time, ll5Idx = None, None, None, None
+        if hh5 is not None and h > hh5:
+            hh5, hh5Low, hh5Time, hh5Idx = None, None, None, None
+
+        if is_market_live and (i == last_idx):
+            continue
+
+        is_valid_time = (ts.hour < 15) or (ts.hour == 15 and ts.minute == 0)
+        if (h <= round(e * 1.0005, 2)) and is_valid_time:
+            if ll5 is None or l < ll5:
+                ll5, ll5High, ll5Time, ll5Idx = l, h, ts.strftime("%d-%b %H:%M"), i
+        elif ll5 is not None:
+            if h > ll5High:
+                active_green_lines.append({
+                    "signal_time": ll5Time, "trigger_level": ll5High,
+                    "protected_level": ll5, "signal_idx": ll5Idx,
+                    "ever_touched": False, "vol_spike": is_vol_spike
+                })
+            ll5, ll5High, ll5Time, ll5Idx = None, None, None, None
+
+        if (l >= round(e * 0.9995, 2)) and is_valid_time:
+            if hh5 is None or h > hh5:
+                hh5, hh5Low, hh5Time, hh5Idx = h, l, ts.strftime("%d-%b %H:%M"), i
+        elif hh5 is not None:
+            if l < hh5Low:
+                active_red_lines.append({
+                    "signal_time": hh5Time, "trigger_level": hh5Low,
+                    "protected_level": hh5, "signal_idx": hh5Idx,
+                    "ever_touched": False, "vol_spike": is_vol_spike
+                })
+            hh5, hh5Low, hh5Time, hh5Idx = None, None, None, None
+
+    final_up = []
+    for s in active_green_lines:
+        if s["signal_time"].startswith(today_prefix):
+            after = df.iloc[s["signal_idx"] + 1:]
+            if after.empty or round(float(after["low"].min()), 2) >= s["protected_level"]:
+                final_up.append(s)
+
+    final_down = []
+    for s in active_red_lines:
+        if s["signal_time"].startswith(today_prefix):
+            after = df.iloc[s["signal_idx"] + 1:]
+            if after.empty or round(float(after["high"].max()), 2) <= s["protected_level"]:
+                final_down.append(s)
+
+    return final_up, final_down
 def scan_index_ema_notouch(label, inst_key, access_token, scan_time):
     blank_row = [
         label, "-", "-", "-", "-", "-", "-", "-", "-",
@@ -100,8 +269,7 @@ def scan_index_ema_notouch(label, inst_key, access_token, scan_time):
         if len(unique_dates) < 2:
             return blank_row, blank_row
 
-        latest_date = unique_dates[-1]
-        prev_date = unique_dates[-2]
+        latest_date, prev_date = unique_dates[-1], unique_dates[-2]
         prev_day_df = df[df["timestamp"].dt.date == prev_date]
         today_df = df[df["timestamp"].dt.date == latest_date]
 
@@ -172,9 +340,9 @@ def scan_index_ema_notouch(label, inst_key, access_token, scan_time):
         return up_row, down_row
     except Exception:
         return blank_row, blank_row
+
 def process_single_stock(sym, inst_key, quote_vol, access_token, scan_time):
-    up_results = []
-    down_results = []
+    up_results, down_results = [], []
     try:
         df = fetch_candles(inst_key, access_token)
         if df.empty or len(df) < 15:
